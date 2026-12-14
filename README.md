@@ -91,9 +91,9 @@ opencode
 | `/oc triage <request>` | Рекомендует категорию/состяние; ждёт подтверждение |
 | `/oc triage apply bug needs-info` | Применяет triage labels |
 | `/oc implement <request>` | Имплементация issue в отдельной ветке и создание PR |
-| `/oc implement-spec <request>` | Имплементация spec/tickets и добавляет ссылки на них в PR |
-| `/oc review <fixed point>` | two-axis code review |
-| `/oc full <request>` | Произвольный запрос, агент работает с полными правами |
+| `/oc implement-spec <request>` | Имплементация spec/tickets и добавляет closing references на них в PR |
+| `/oc review <fixed point>` | two-axis code review, read-only mode |
+| `/oc full <request>` | Произвольный запрос, агент работает с полными owner-authorized правами |
 
 ### Тесты
 
