@@ -6,7 +6,7 @@
 	lint lint-frontend lint-backend \
 	fix-lint fix-lint-frontend fix-lint-backend \
 	format-frontend check-format-frontend \
-	check check-spec check-dockerfile check-agent-config check-vulnerabilities check-secrets \
+	check check-spec check-dockerfile check-agent-config check-vulnerabilities check-secrets check-opencode \
 	migrate build-docker run-docker
 
 FRONTEND_DIR := frontend
@@ -119,7 +119,7 @@ lint-backend:
 
 lint: lint-frontend lint-backend
 
-check: check-spec check-dockerfile check-agent-config check-vulnerabilities check-secrets lint check-format-frontend build test
+check: check-spec check-dockerfile check-agent-config check-vulnerabilities check-secrets check-opencode lint check-format-frontend build test
 	@echo "===> All checks passed"
 
 check-dockerfile:
@@ -129,6 +129,10 @@ check-dockerfile:
 check-agent-config:
 	@echo "===> Linting agent instructions"
 	agnix --strict AGENTS.md
+
+check-opencode:
+	@echo "===> Testing OpenCode GitHub workflow controller"
+	python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
 check-vulnerabilities:
 	@echo "===> Scanning dependency lockfiles for vulnerabilities"

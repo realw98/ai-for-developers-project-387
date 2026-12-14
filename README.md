@@ -80,6 +80,10 @@ opencode
 
 Создайте API-ключ в Render Dashboard с нужными правами для вашего workspace. MCP может выполнять операции управления Render, включая запуск деплоев и изменение переменных окружения.
 
+### OpenCode в GitHub Actions
+
+Комментарии `/opencode` и `/oc` запускают owner-authorized workflow для triage, реализации и review. Инструкции, режимы, права и настройка `OPENCODE_API_KEY` описаны в [OpenCode GitHub Actions](docs/agents/opencode-github-actions.md).
+
 ### Тесты
 
 ```bash
