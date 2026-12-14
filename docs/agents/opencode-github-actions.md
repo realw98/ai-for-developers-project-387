@@ -18,9 +18,7 @@ for CI.
 For PR creation with `GITHUB_TOKEN`, enable **Settings → Actions → General →
 Workflow permissions → Allow GitHub Actions to create and approve pull
 requests**. GitHub couples PR creation and approval in this setting; the agent
-instructions prohibit approvals and auto-merge. The repository currently
-reports `can_approve_pull_request_reviews: false`, so verify this setting before
-expecting the implementation workflow to publish PRs.
+instructions prohibit approvals and auto-merge.
 
 ## Commands
 

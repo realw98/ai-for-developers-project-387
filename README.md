@@ -82,7 +82,18 @@ opencode
 
 ### OpenCode в GitHub Actions
 
-Комментарии `/opencode` и `/oc` запускают owner-authorized workflow для triage, реализации и review. Инструкции, режимы, права и настройка `OPENCODE_API_KEY` описаны в [OpenCode GitHub Actions](docs/agents/opencode-github-actions.md).
+Комментарии начинающиеся `/opencode` и `/oc` запускают owner-authorized workflow для triage, реализации и review. Инструкции, режимы, права и настройка `OPENCODE_API_KEY` описаны в [OpenCode GitHub Actions](docs/agents/opencode-github-actions.md).
+
+Использование (если режим не задан, то по умолчанию используется ask)
+| Режим | Поведение |
+| --- | --- |
+| `/oc ask <request>` | Агент работает в read-only с минимальными правами |
+| `/oc triage <request>` | Рекомендует категорию/состяние; ждёт подтверждение |
+| `/oc triage apply bug needs-info` | Применяет triage labels |
+| `/oc implement <request>` | Имплементация issue в отдельной ветке и создание PR |
+| `/oc implement-spec <request>` | Имплементация spec/tickets и добавляет closing references на них в PR |
+| `/oc review <fixed point>` | two-axis code review, read-only mode |
+| `/oc full <request>` | Произвольный запрос, агент работает с полными owner-authorized правами |
 
 ### Тесты
 
