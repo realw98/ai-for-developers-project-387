@@ -140,6 +140,17 @@ class RouteEventTests(unittest.TestCase):
         self.assertEqual(route["target"], "pull_request")
         self.assertEqual(route["prompt"], "")
 
+    def test_argument_free_triage_runs_on_pr(self):
+        route = route_event(
+            "issue_comment",
+            self.event("/oc triage", is_pr=True),
+            "realw98",
+        )
+
+        self.assertEqual(route["mode"], "triage")
+        self.assertEqual(route["target"], "pull_request")
+        self.assertEqual(route["prompt"], "")
+
     def test_argument_free_review_requests_help_on_issue(self):
         route = route_event(
             "issue_comment",

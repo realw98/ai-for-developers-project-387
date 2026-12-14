@@ -84,7 +84,7 @@ opencode
 
 Комментарии начинающиеся `/opencode` и `/oc` запускают owner-authorized workflow для triage, реализации и review. Инструкции, режимы, права и настройка `OPENCODE_API_KEY` описаны в [OpenCode GitHub Actions](docs/agents/opencode-github-actions.md).
 
-Использование (если режим не задан, то по умолчанию используется ask). Команды `triage`, `implement`, `implement-spec` и `review` запускаются и без аргументов — они используют контекст текущего issue/PR, а дополнительный текст задаёт фокус, а не заменяет контекст.
+Использование (если режим не задан, то по умолчанию используется ask). Команды `triage`, `implement`, `implement-spec` и `review` запускаются и без аргументов — они используют контекст текущего issue/PR, а дополнительный текст задаёт фокус, а не заменяет контекст. Исключение — `/oc review` в обычном issue: без текста он показывает справку, потому что нет diff для сравнения; нужен запрос с fixed point.
 
 | Режим | Поведение |
 | --- | --- |
@@ -93,7 +93,7 @@ opencode
 | `/oc triage apply bug needs-info` | Применяет triage labels |
 | `/oc implement [request]` | Имплементация текущего issue в отдельной ветке и создание PR |
 | `/oc implement-spec [request]` | Имплементация spec/tickets и добавляет closing references на них в PR |
-| `/oc review [request]` | two-axis code review, read-only; в комментарии к PR — ревью diff относительно целевой ветки |
+| `/oc review [request]` | two-axis code review, read-only; в комментарии к PR — ревью diff относительно целевой ветки, в обычном issue нужен fixed point в запросе |
 | `/oc full <request>` | Произвольный запрос, агент работает с полными owner-authorized правами |
 
 ### Тесты
