@@ -7,12 +7,12 @@ triggers. Only comments authored by the repository owner are accepted.
 ## Setup
 
 Add the OpenCode pay-as-you-go key as the repository Actions secret
-`OPENCODE_API_KEY`. The workflow uses the pinned OpenCode CLI and model
-`opencode/gpt-6-luna` from `.github/opencode-ci.json`. The root `opencode.json`
-keeps only the local Render MCP configuration; Actions selects the CI config
-through `OPENCODE_CONFIG` and disables Render with an inline override, regardless
-of whether a `RENDER_API_KEY` is configured. Project `AGENTS.md` discovery
-remains enabled for CI.
+`OPENCODE_API_KEY`. The workflow uses the pinned OpenCode CLI and the model
+configured in `.github/opencode-ci.json`. The root `opencode.json` keeps only
+the local Render MCP configuration; Actions selects the CI config through
+`OPENCODE_CONFIG` and disables Render with an inline override, regardless of
+whether a `RENDER_API_KEY` is configured. Project `AGENTS.md` discovery remains
+enabled for CI.
 
 For PR creation with `GITHUB_TOKEN`, enable **Settings → Actions → General →
 Workflow permissions → Allow GitHub Actions to create and approve pull
