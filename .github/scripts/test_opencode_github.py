@@ -64,6 +64,16 @@ class ParseCommandTests(unittest.TestCase):
     def test_empty_command_requests_help(self):
         self.assertEqual(parse_command("/opencode"), {"mode": "help", "prompt": ""})
 
+    def test_context_modes_run_without_a_request(self):
+        for mode in ("triage", "implement", "implement-spec", "review"):
+            parsed = parse_command(f"/oc {mode}")
+
+            self.assertEqual(parsed, {"mode": mode, "prompt": ""})
+
+    def test_ask_and_full_still_need_a_request(self):
+        self.assertEqual(parse_command("/oc ask"), {"mode": "help", "prompt": ""})
+        self.assertEqual(parse_command("/oc full"), {"mode": "help", "prompt": ""})
+
     def test_triage_confirmation_requires_allowed_pair(self):
         parsed = parse_command("/oc triage apply bug needs-info")
 
@@ -117,6 +127,59 @@ class RouteEventTests(unittest.TestCase):
                 self.event(command, is_pr=True),
                 "realw98",
             )
+            self.assertEqual(route["mode"], "blocked")
+
+    def test_argument_free_review_runs_on_pr(self):
+        route = route_event(
+            "issue_comment",
+            self.event("/oc review", is_pr=True),
+            "realw98",
+        )
+
+        self.assertEqual(route["mode"], "review")
+        self.assertEqual(route["target"], "pull_request")
+        self.assertEqual(route["prompt"], "")
+
+    def test_argument_free_triage_runs_on_pr(self):
+        route = route_event(
+            "issue_comment",
+            self.event("/oc triage", is_pr=True),
+            "realw98",
+        )
+
+        self.assertEqual(route["mode"], "triage")
+        self.assertEqual(route["target"], "pull_request")
+        self.assertEqual(route["prompt"], "")
+
+    def test_argument_free_review_requests_help_on_issue(self):
+        route = route_event(
+            "issue_comment",
+            self.event("/oc review"),
+            "realw98",
+        )
+
+        self.assertEqual(route["mode"], "help")
+        self.assertIn("PR", route["message"])
+
+    def test_argument_free_triage_and_implement_run_on_issue(self):
+        for mode in ("triage", "implement", "implement-spec"):
+            route = route_event(
+                "issue_comment",
+                self.event(f"/oc {mode}"),
+                "realw98",
+            )
+
+            self.assertEqual(route["mode"], mode)
+            self.assertEqual(route["prompt"], "")
+
+    def test_argument_free_implement_modes_stay_blocked_on_pr(self):
+        for command in ("/oc implement", "/oc implement-spec"):
+            route = route_event(
+                "issue_comment",
+                self.event(command, is_pr=True),
+                "realw98",
+            )
+
             self.assertEqual(route["mode"], "blocked")
 
     def test_issue_opened_and_reopened_start_auto_triage(self):
