@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.6.0...v0.7.0) (2026-12-14)
+
+
+### Features
+
+* add OpenCode GitHub Actions integration ([#2](https://github.com/realw98/ai-for-developers-project-387/issues/2)) ([a54bbb1](https://github.com/realw98/ai-for-developers-project-387/commit/a54bbb177a3161a7e7e9bca8a66de592ea670860))
+
 ## [0.6.0](https://github.com/realw98/ai-for-developers-project-386/compare/v0.5.0...v0.6.0) (2026-12-10)
 
 
