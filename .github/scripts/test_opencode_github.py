@@ -1,0 +1,106 @@
+import unittest
+
+from opencode_github import parse_command, route_event
+
+
+class ParseCommandTests(unittest.TestCase):
+    def test_alias_and_mode_are_parsed(self):
+        parsed = parse_command("/oc implement fix booking\nAlso add a regression test")
+
+        self.assertEqual(parsed["mode"], "implement")
+        self.assertEqual(parsed["prompt"], "fix booking\nAlso add a regression test")
+
+    def test_implement_spec_is_not_implement_prefix(self):
+        parsed = parse_command("/opencode implement-spec #12")
+
+        self.assertEqual(parsed["mode"], "implement-spec")
+        self.assertEqual(parsed["prompt"], "#12")
+
+    def test_no_mode_uses_full_agent(self):
+        parsed = parse_command("/oc explain the booking flow")
+
+        self.assertEqual(parsed["mode"], "full")
+        self.assertEqual(parsed["prompt"], "explain the booking flow")
+
+    def test_empty_command_requests_help(self):
+        self.assertEqual(parse_command("/opencode"), {"mode": "help", "prompt": ""})
+
+    def test_triage_confirmation_requires_allowed_pair(self):
+        parsed = parse_command("/oc triage apply bug needs-info")
+
+        self.assertEqual(parsed["mode"], "triage-apply")
+        self.assertEqual(parsed["category"], "bug")
+        self.assertEqual(parsed["state"], "needs-info")
+        self.assertEqual(parse_command("/oc triage apply arbitrary needs-info")["mode"], "help")
+
+    def test_non_command_comment_is_ignored(self):
+        self.assertIsNone(parse_command("Please use /oc review on this later"))
+
+
+class RouteEventTests(unittest.TestCase):
+    def event(self, body, *, is_pr=False, login="realw98", user_type="User"):
+        issue = {"number": 7}
+        if is_pr:
+            issue["pull_request"] = {"url": "https://api.github.com/repos/a/b/pulls/7"}
+        return {
+            "action": "created",
+            "repository": {"owner": {"login": "realw98"}},
+            "comment": {"body": body, "user": {"login": login, "type": user_type}},
+            "issue": issue,
+        }
+
+    def test_only_repository_owner_can_invoke(self):
+        route = route_event(
+            "issue_comment",
+            self.event("/oc ask explain this", login="external"),
+            "realw98",
+        )
+        self.assertEqual(route["mode"], "ignore")
+
+    def test_pr_allows_read_only_triage_and_review_modes(self):
+        for mode in ("ask", "triage", "review"):
+            route = route_event(
+                "issue_comment",
+                self.event(f"/oc {mode} inspect this", is_pr=True),
+                "realw98",
+            )
+            self.assertEqual(route["mode"], mode)
+            self.assertEqual(route["target"], "pull_request")
+
+    def test_pr_blocks_mutating_modes_and_default_full_agent(self):
+        for command in ("/oc implement fix this", "/oc implement-spec #3", "/oc do this"):
+            route = route_event(
+                "issue_comment",
+                self.event(command, is_pr=True),
+                "realw98",
+            )
+            self.assertEqual(route["mode"], "blocked")
+
+    def test_issue_opened_and_reopened_start_auto_triage(self):
+        for action in ("opened", "reopened"):
+            route = route_event(
+                "issues",
+                {"action": action, "issue": {"number": 42}},
+                "realw98",
+            )
+            self.assertEqual(route["mode"], "auto-triage")
+            self.assertEqual(route["number"], 42)
+
+    def test_opened_issue_with_existing_state_label_is_left_untouched(self):
+        route = route_event(
+            "issues",
+            {
+                "action": "opened",
+                "issue": {
+                    "number": 42,
+                    "labels": [{"name": "ready-for-agent"}],
+                },
+            },
+            "realw98",
+        )
+
+        self.assertEqual(route["mode"], "ignore")
+
+
+if __name__ == "__main__":
+    unittest.main()

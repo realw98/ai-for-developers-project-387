@@ -1,0 +1,9 @@
+name: Set up OpenCode CLI
+description: Install the pinned OpenCode V2 CLI
+
+runs:
+  using: composite
+  steps:
+    - name: Install OpenCode CLI
+      shell: bash
+      run: npm install --global @opencode/cli@2.5.1

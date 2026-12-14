@@ -1,0 +1,334 @@
+name: OpenCode
+
+on:
+  issue_comment:
+    types: [created]
+  issues:
+    types: [opened, reopened]
+
+permissions: {}
+
+concurrency:
+  group: opencode-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      data: ${{ steps.route.outputs.data }}
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Route the event
+        id: route
+        run: python3 .github/scripts/opencode_github.py route
+
+  reply-help:
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'help' || needs.route.outputs.mode == 'blocked' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Reply with command guidance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 .github/scripts/opencode_github.py help
+
+  ask:
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'ask' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up OpenCode
+        uses: ./.github/actions/setup-opencode
+
+      - name: Build task context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+        run: python3 .github/scripts/opencode_github.py context
+
+      - name: Run read-only agent
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
+          OPENCODE_CONFIG_CONTENT: '{"mcp":{"servers":{"render":{"disabled":true}}}}'
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py run
+
+      - name: Post the response
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py post
+
+  triage:
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'triage' || needs.route.outputs.mode == 'auto-triage' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up OpenCode
+        uses: ./.github/actions/setup-opencode
+
+      - name: Build task context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+        run: python3 .github/scripts/opencode_github.py context
+
+      - name: Classify issue or explicitly requested PR
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
+          OPENCODE_CONFIG_CONTENT: '{"mcp":{"servers":{"render":{"disabled":true}}}}'
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py run
+
+      - name: Apply automatic triage or post recommendation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py triage
+
+  triage-confirm:
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'triage-apply' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Apply confirmed triage labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 .github/scripts/opencode_github.py triage-apply
+
+  review:
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'review' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out review target
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up OpenCode
+        uses: ./.github/actions/setup-opencode
+
+      - name: Build review context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+        run: python3 .github/scripts/opencode_github.py context
+
+      - name: Review without write access
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
+          OPENCODE_CONFIG_CONTENT: '{"mcp":{"servers":{"render":{"disabled":true}}}}'
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py run
+
+      - name: Post review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py post
+
+  implement:
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'implement' || needs.route.outputs.mode == 'implement-spec' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create an isolated working branch
+        env:
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 .github/scripts/opencode_github.py prepare-branch
+
+      - name: Install project toolchain
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.12.3
+
+      - name: Install project dependencies
+        run: make install-frontend install-backend install-spec
+
+      - name: Set up OpenCode
+        uses: ./.github/actions/setup-opencode
+
+      - name: Build task context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+        run: python3 .github/scripts/opencode_github.py context
+
+      - name: Implement on the isolated branch
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
+          OPENCODE_CONFIG_CONTENT: '{"mcp":{"servers":{"render":{"disabled":true}}}}'
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py run
+
+      - name: Detect code changes
+        id: changes
+        env:
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 .github/scripts/opencode_github.py detect-changes
+
+      - name: Run project quality gates
+        if: ${{ steps.changes.outputs.changed == 'true' }}
+        run: make check
+
+      - name: Publish branch and PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+        run: python3 .github/scripts/opencode_github.py publish
+
+  full:
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'full' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create an isolated working branch
+        env:
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 .github/scripts/opencode_github.py prepare-branch
+
+      - name: Install project toolchain
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.12.3
+
+      - name: Install project dependencies
+        run: make install-frontend install-backend install-spec
+
+      - name: Set up OpenCode
+        uses: ./.github/actions/setup-opencode
+
+      - name: Build task context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+        run: python3 .github/scripts/opencode_github.py context
+
+      - name: Run the full owner-authorized agent
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
+          OPENCODE_CONFIG_CONTENT: '{"mcp":{"servers":{"render":{"disabled":true}}}}'
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py run
+
+      - name: Detect code changes
+        id: changes
+        env:
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 .github/scripts/opencode_github.py detect-changes
+
+      - name: Run project quality gates
+        if: ${{ steps.changes.outputs.changed == 'true' }}
+        run: make check
+
+      - name: Publish implementation if needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+        run: python3 .github/scripts/opencode_github.py publish
