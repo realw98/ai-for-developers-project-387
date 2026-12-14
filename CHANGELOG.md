@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/realw98/ai-for-developers-project-387/compare/v0.8.0...v0.8.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **triage:** preserve state labels on reopened issues ([b2bfa0d](https://github.com/realw98/ai-for-developers-project-387/commit/b2bfa0d41c6591efdc7c907a54220598fed28e11))
+
 ## [0.8.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.7.0...v0.8.0) (2026-12-14)
 
 
