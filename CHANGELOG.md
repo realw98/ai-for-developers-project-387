@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.7.0...v0.8.0) (2026-12-14)
+
+
+### Features
+
+* support argument-free OpenCode commands ([#6](https://github.com/realw98/ai-for-developers-project-387/issues/6)) ([#7](https://github.com/realw98/ai-for-developers-project-387/issues/7)) ([6fd63d1](https://github.com/realw98/ai-for-developers-project-387/commit/6fd63d149a27758471c75bf2576d11272a07acce))
+
 ## [0.7.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.6.0...v0.7.0) (2026-12-14)
 
 
