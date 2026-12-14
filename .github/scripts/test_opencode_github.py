@@ -1,9 +1,21 @@
+import json
 import unittest
+from pathlib import Path
 
 from opencode_github import parse_command, route_event
 
 
 class ParseCommandTests(unittest.TestCase):
+    def test_ci_default_agent_is_read_only_ask(self):
+        repository_root = Path(__file__).resolve().parents[2]
+        config = json.loads(
+            (repository_root / ".github" / "opencode-ci.json").read_text(
+                encoding="utf-8"
+            )
+        )
+
+        self.assertEqual(config["default_agent"], "ask")
+
     def test_alias_and_mode_are_parsed(self):
         parsed = parse_command("/oc implement fix booking\nAlso add a regression test")
 
@@ -16,10 +28,22 @@ class ParseCommandTests(unittest.TestCase):
         self.assertEqual(parsed["mode"], "implement-spec")
         self.assertEqual(parsed["prompt"], "#12")
 
-    def test_no_mode_uses_full_agent(self):
-        parsed = parse_command("/oc explain the booking flow")
+    def test_no_mode_uses_ask_agent(self):
+        parsed = parse_command("/oc\nExplain the booking flow")
+
+        self.assertEqual(parsed["mode"], "ask")
+        self.assertEqual(parsed["prompt"], "Explain the booking flow")
+
+    def test_full_mode_must_be_explicit(self):
+        parsed = parse_command("/opencode full create a PR")
 
         self.assertEqual(parsed["mode"], "full")
+        self.assertEqual(parsed["prompt"], "create a PR")
+
+    def test_unknown_first_word_remains_an_ask_prompt(self):
+        parsed = parse_command("/oc explain the booking flow")
+
+        self.assertEqual(parsed["mode"], "ask")
         self.assertEqual(parsed["prompt"], "explain the booking flow")
 
     def test_empty_command_requests_help(self):
@@ -67,8 +91,12 @@ class RouteEventTests(unittest.TestCase):
             self.assertEqual(route["mode"], mode)
             self.assertEqual(route["target"], "pull_request")
 
-    def test_pr_blocks_mutating_modes_and_default_full_agent(self):
-        for command in ("/oc implement fix this", "/oc implement-spec #3", "/oc do this"):
+    def test_pr_blocks_mutating_modes_and_explicit_full_agent(self):
+        for command in (
+            "/oc implement fix this",
+            "/oc implement-spec #3",
+            "/oc full make a code change",
+        ):
             route = route_event(
                 "issue_comment",
                 self.event(command, is_pr=True),

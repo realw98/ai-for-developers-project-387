@@ -33,13 +33,14 @@ Use `/opencode` or `/oc` at the start of a comment:
 | `/oc implement <request>` | Implement an issue on a new branch and open a PR |
 | `/oc implement-spec <request>` | Implement the referenced spec/tickets and add closing references to the PR |
 | `/oc review <fixed point>` | Read-only two-axis code review |
-| `/oc <request>` | Full owner-authorized mode |
+| `/oc full <request>` | Full owner-authorized mode |
 
 Any installed repository skill can be named in the request. The selected mode
 still controls its permissions. Empty commands receive usage guidance. The
 `implement` and `implement-spec` modes are intentionally disabled from PR
 comments; PR branches are untrusted input and the model key is available to the
-agent process. Use an issue comment for implementation.
+agent process. Use an issue comment for implementation. Without a mode keyword,
+the read-only `ask` agent is used.
 
 Automatic triage runs on newly opened and reopened issues. It applies one
 category label and one state label, preserves unrelated labels, and posts
@@ -55,9 +56,9 @@ and close when the PR is merged, following `git-workflow.md`.
 
 Read-only and triage/review agents do not receive `GITHUB_TOKEN`; workflow
 steps perform their limited comments/label actions. The implementation adapters
-publish branches and PRs after the agent finishes. The no-keyword full mode
-receives repository-scoped `contents`, `issues`, and `pull-requests` write
-permissions so installed tracker skills can operate.
+publish branches and PRs after the agent finishes. Only `/oc full` receives
+repository-scoped `contents`, `issues`, and `pull-requests` write permissions so
+installed tracker skills can operate.
 
 `GITHUB_TOKEN`-created PRs require a maintainer to approve their CI runs. The
 default branch currently has no branch protection or rulesets, so the full

@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Any
 
 MODEL = "opencode/gpt-6-luna"
-COMMANDS = {"ask", "triage", "implement", "implement-spec", "review"}
+COMMANDS = {"ask", "full", "triage", "implement", "implement-spec", "review"}
+DEFAULT_MODE = "ask"
 CATEGORIES = {"bug", "enhancement"}
 STATES = {
     "needs-triage",
@@ -40,7 +41,7 @@ def parse_command(body: str) -> dict[str, Any] | None:
     first_line = first_line.strip()
     if not first_line:
         prompt = tail.strip()
-        return {"mode": "full" if prompt else "help", "prompt": prompt}
+        return {"mode": DEFAULT_MODE if prompt else "help", "prompt": prompt}
 
     parts = first_line.split(maxsplit=1)
     first_word = parts[0]
@@ -48,7 +49,7 @@ def parse_command(body: str) -> dict[str, Any] | None:
     mode_word = first_word.lower()
     if mode_word not in COMMANDS:
         prompt = "\n".join(part for part in (first_line, tail) if part).strip()
-        return {"mode": "full" if prompt else "help", "prompt": prompt}
+        return {"mode": DEFAULT_MODE if prompt else "help", "prompt": prompt}
 
     prompt = "\n".join(part for part in (remainder.strip(), tail) if part).strip()
     if mode_word == "triage" and remainder.strip().lower().startswith("apply "):
@@ -568,8 +569,9 @@ def apply_triage_confirmation() -> None:
 def post_help() -> None:
     route = load_route()
     message = route.get("message") or (
-        "Usage: `/oc [ask|triage|implement|implement-spec|review] <request>`. "
-        "Without a mode keyword, the full agent is used. Empty commands do not run."
+        "Usage: `/oc [ask|triage|implement|implement-spec|review|full] <request>`. "
+        "Without a mode keyword, the read-only `ask` agent is used. Use `/oc full` "
+        "for the full owner-authorized mode. Empty commands do not run."
     )
     post_body(route["target"], int(route["number"]), message)
 
