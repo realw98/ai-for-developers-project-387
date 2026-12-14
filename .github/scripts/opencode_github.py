@@ -12,7 +12,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-MODEL = "opencode/gpt-6-luna"
 COMMANDS = {"ask", "full", "triage", "implement", "implement-spec", "review"}
 DEFAULT_MODE = "ask"
 CATEGORIES = {"bug", "enhancement"}
@@ -166,6 +165,22 @@ def load_route() -> dict[str, Any]:
         return json.loads(raw)
     except json.JSONDecodeError as error:
         raise RuntimeError("ROUTE_DATA is not valid JSON") from error
+
+
+def configured_model(agent: str, config_path: Path | None = None) -> str:
+    configured_path = os.environ.get("OPENCODE_CONFIG")
+    if config_path is not None:
+        path = config_path
+    elif configured_path:
+        path = Path(configured_path)
+    else:
+        path = Path(__file__).resolve().parents[2] / ".github" / "opencode-ci.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    agent_config = config.get("agents", {}).get(agent, {})
+    model = agent_config.get("model", config.get("model"))
+    if not isinstance(model, str) or not model:
+        raise RuntimeError(f"No OpenCode model configured for agent {agent!r}")
+    return model
 
 
 def read_event() -> dict[str, Any]:
@@ -412,7 +427,7 @@ def run_opencode() -> None:
         "--format",
         "json",
         "--model",
-        MODEL,
+        configured_model(agent),
         "--agent",
         agent,
         "--file",

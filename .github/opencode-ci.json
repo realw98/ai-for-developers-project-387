@@ -115,6 +115,7 @@
     "implement": {
       "description": "Implement an issue request on a local branch",
       "mode": "primary",
+      "model": "opencode/glm-5.3",
       "system": "Explicitly load the implement skill. Work only in the local working copy and current feature branch. The workflow supplies issue context and performs GitHub publication after you finish. Do not call GitHub CLI/API, push, merge, or close issues. Commit your local work using the repository's Conventional Commit rules, run relevant checks, perform the requested code review, and report a concise summary.",
       "permissions": [
         {
@@ -177,6 +178,7 @@
     "implement-spec": {
       "description": "Implement a spec and its ticket graph on a local integration branch",
       "mode": "primary",
+      "model": "opencode/glm-5.3",
       "system": "Explicitly load the implement-spec skill. Use the issue/spec context supplied by the workflow; do not call GitHub CLI/API, push, merge a PR, or close issues directly. Perform local branch/worktree work and code review as the skill requires. In your final response include a machine-readable line exactly like <!-- opencode-close-on-merge: 123, 124 --> listing only completed ticket numbers. The workflow places these as closing references in the PR so GitHub closes them on merge. Report the integration branch and work performed.",
       "permissions": [
         {

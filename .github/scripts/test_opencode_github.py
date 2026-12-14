@@ -2,7 +2,7 @@ import json
 import unittest
 from pathlib import Path
 
-from opencode_github import parse_command, route_event
+from opencode_github import configured_model, parse_command, route_event
 
 
 class ParseCommandTests(unittest.TestCase):
@@ -15,6 +15,21 @@ class ParseCommandTests(unittest.TestCase):
         )
 
         self.assertEqual(config["default_agent"], "ask")
+
+    def test_implementation_modes_use_their_configured_model(self):
+        repository_root = Path(__file__).resolve().parents[2]
+        config_path = repository_root / ".github" / "opencode-ci.json"
+        global_model = json.loads(config_path.read_text(encoding="utf-8"))["model"]
+
+        self.assertEqual(
+            configured_model("implement", config_path),
+            "opencode/glm-5.3",
+        )
+        self.assertEqual(
+            configured_model("implement-spec", config_path),
+            "opencode/glm-5.3",
+        )
+        self.assertEqual(configured_model("ask", config_path), global_model)
 
     def test_alias_and_mode_are_parsed(self):
         parsed = parse_command("/oc implement fix booking\nAlso add a regression test")
