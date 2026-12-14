@@ -207,6 +207,21 @@ class RouteEventTests(unittest.TestCase):
 
         self.assertEqual(route["mode"], "ignore")
 
+    def test_reopened_issue_with_needs_triage_label_is_left_untouched(self):
+        route = route_event(
+            "issues",
+            {
+                "action": "reopened",
+                "issue": {
+                    "number": 42,
+                    "labels": [{"name": "needs-triage"}],
+                },
+            },
+            "realw98",
+        )
+
+        self.assertEqual(route["mode"], "ignore")
+
 
 if __name__ == "__main__":
     unittest.main()
