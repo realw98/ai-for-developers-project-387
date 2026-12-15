@@ -1,10 +1,18 @@
 import json
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from opencode_github import configured_model, gh, parse_command, route_event
+from opencode_github import (
+    apply_labels,
+    complete_triage,
+    configured_model,
+    gh,
+    parse_command,
+    route_event,
+)
 
 
 class ParseCommandTests(unittest.TestCase):
@@ -223,7 +231,7 @@ class RouteEventTests(unittest.TestCase):
 
         self.assertEqual(route["mode"], "ignore")
 
-    def test_reopened_issue_with_needs_triage_label_is_left_untouched(self):
+    def test_reopened_issue_with_state_label_starts_auto_triage(self):
         route = route_event(
             "issues",
             {
@@ -236,7 +244,75 @@ class RouteEventTests(unittest.TestCase):
             "realw98",
         )
 
-        self.assertEqual(route["mode"], "ignore")
+        self.assertEqual(route["mode"], "auto-triage")
+        self.assertEqual(route["action"], "reopened")
+
+
+class TriageCompletionTests(unittest.TestCase):
+    def test_reopened_issue_replaces_role_labels_and_preserves_others(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = Path(directory) / "triage-result.json"
+            result_path.write_text(
+                json.dumps(
+                    {
+                        "category": "enhancement",
+                        "state": "wontfix",
+                        "comment": "",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            route_data = {
+                "mode": "auto-triage",
+                "target": "issue",
+                "number": 42,
+                "action": "reopened",
+            }
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "RESULT_FILE": str(result_path),
+                    },
+                ),
+                patch(
+                    "opencode_github.current_labels",
+                    return_value={"bug", "needs-triage", "custom-label"},
+                ),
+                patch("opencode_github.apply_labels") as apply,
+                patch("opencode_github.post_body") as post,
+            ):
+                complete_triage()
+
+        apply.assert_called_once_with(
+            "issue", 42, "enhancement", "wontfix"
+        )
+        post.assert_not_called()
+
+    @patch("opencode_github.current_labels")
+    @patch("opencode_github.gh")
+    def test_apply_labels_preserves_unrelated_labels(self, gh, current_labels):
+        current_labels.return_value = {"bug", "needs-info", "custom-label"}
+
+        apply_labels("issue", 42, "enhancement", "ready-for-agent")
+
+        gh.assert_called_once_with(
+            [
+                "issue",
+                "edit",
+                "42",
+                "--remove-label",
+                "bug",
+                "--remove-label",
+                "needs-info",
+                "--add-label",
+                "enhancement",
+                "--add-label",
+                "ready-for-agent",
+            ]
+        )
 
 
 class GitHubCommandTests(unittest.TestCase):

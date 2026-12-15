@@ -95,7 +95,7 @@ def route_event(
                 for item in issue.get("labels", [])
                 if isinstance(item, dict)
             }
-            if labels & STATES:
+            if action == "opened" and labels & STATES:
                 return {"mode": "ignore"}
             return {
                 "mode": "auto-triage",
@@ -586,7 +586,7 @@ def complete_triage() -> None:
 
     if mode == "auto-triage":
         existing = current_labels(target, number)
-        if route.get("action") in {"opened", "reopened"} and existing & STATES:
+        if route.get("action") == "opened" and existing & STATES:
             return
         apply_labels(target, number, recommendation["category"], recommendation["state"])
         comment = recommendation["comment"]

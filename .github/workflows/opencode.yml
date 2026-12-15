@@ -224,13 +224,9 @@ jobs:
         run: python3 .github/scripts/opencode_github.py prepare-branch
 
       - name: Check publication token
-        env:
-          OPENCODE_PUBLISH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
-        run: |
-          if [ -z "$OPENCODE_PUBLISH_TOKEN" ]; then
-            echo "::error::Set the OPENCODE_PUBLISH_TOKEN repository secret."
-            exit 1
-          fi
+        uses: ./.github/actions/check-opencode-publish-token
+        with:
+          token: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
 
       - name: Install project toolchain
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
@@ -301,13 +297,9 @@ jobs:
         run: python3 .github/scripts/opencode_github.py prepare-branch
 
       - name: Check publication token
-        env:
-          OPENCODE_PUBLISH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
-        run: |
-          if [ -z "$OPENCODE_PUBLISH_TOKEN" ]; then
-            echo "::error::Set the OPENCODE_PUBLISH_TOKEN repository secret."
-            exit 1
-          fi
+        uses: ./.github/actions/check-opencode-publish-token
+        with:
+          token: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
 
       - name: Install project toolchain
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0

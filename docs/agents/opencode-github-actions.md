@@ -19,7 +19,7 @@ Add a fine-grained PAT as the repository Actions secret
 `OPENCODE_PUBLISH_TOKEN`. Restrict it to this repository and grant `Contents:
 write` and `Pull requests: write` for branch pushes and PR creation. Do not
 grant `Workflows: write`; changes to `.github/workflows/` need a maintainer to
-publish them.
+publish them. Set an expiration date and rotate the token before it expires.
 
 ## Commands
 
@@ -53,7 +53,9 @@ Automatic triage runs on newly opened and reopened issues. It applies one
 category label and one state label, preserves unrelated labels, and posts
 comments only when the triage outcome needs a note or an agent brief. Every
 triage comment starts with the repository's AI-generated disclaimer. An issue
-with a state label is left alone on both `opened` and `reopened`.
+with a state label is left alone on `opened`; on `reopened`, triage is
+re-evaluated and existing category/state labels are replaced while unrelated
+labels are preserved.
 The workflow never closes or assigns issues during triage.
 
 For `implement-spec`, tickets are referenced with `Closes #...` in the PR body
