@@ -3,7 +3,7 @@
 	dev dev-frontend dev-backend \
 	build build-frontend build-openapi build-frontend-sdk build-backend-sdk \
 	test test-frontend test-backend test-e2e \
-	lint lint-frontend lint-backend \
+	lint lint-frontend lint-backend lint-workflows \
 	fix-lint fix-lint-frontend fix-lint-backend \
 	format-frontend check-format-frontend \
 	check check-spec check-dockerfile check-agent-config check-vulnerabilities check-secrets check-opencode \
@@ -117,9 +117,13 @@ lint-backend:
 	@echo "===> Running backend linter"
 	cd $(BACKEND_DIR) && uv run ruff check .
 
+lint-workflows:
+	@echo "===> Linting GitHub Actions workflows"
+	jactionlint --profile default $(filter-out .github/workflows/hexlet-check.yml,$(wildcard .github/workflows/*.yml .github/workflows/*.yaml))
+
 lint: lint-frontend lint-backend
 
-check: check-spec check-dockerfile check-agent-config check-vulnerabilities check-secrets check-opencode lint check-format-frontend build test
+check: check-spec check-dockerfile check-agent-config check-vulnerabilities check-secrets check-opencode lint-workflows lint check-format-frontend build test
 	@echo "===> All checks passed"
 
 check-dockerfile:

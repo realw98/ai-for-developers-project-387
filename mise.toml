@@ -8,6 +8,7 @@ uv = "0.13.12"
 "github:betterleaks/betterleaks" = "1.10.1"
 "github:hadolint/hadolint" = "2.15.1"
 "github:agent-sh/agnix" = "0.63.0"
+jactionlint = "2.1.0"
 pitchfork = "2.37.0"
 ast-grep="0.51.3"
 
