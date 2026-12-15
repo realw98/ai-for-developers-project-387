@@ -15,10 +15,11 @@ disables Render with an inline override, regardless of whether a
 `RENDER_API_KEY` is configured. Project `AGENTS.md` discovery remains enabled
 for CI.
 
-For PR creation with `GITHUB_TOKEN`, enable **Settings → Actions → General →
-Workflow permissions → Allow GitHub Actions to create and approve pull
-requests**. GitHub couples PR creation and approval in this setting; the agent
-instructions prohibit approvals and auto-merge.
+Add a fine-grained PAT as the repository Actions secret
+`OPENCODE_PUBLISH_TOKEN`. Restrict it to this repository and grant `Contents:
+write` and `Pull requests: write` for branch pushes and PR creation. Do not
+grant `Workflows: write`; changes to `.github/workflows/` need a maintainer to
+publish them.
 
 ## Commands
 
@@ -52,29 +53,54 @@ Automatic triage runs on newly opened and reopened issues. It applies one
 category label and one state label, preserves unrelated labels, and posts
 comments only when the triage outcome needs a note or an agent brief. Every
 triage comment starts with the repository's AI-generated disclaimer. An issue
-with a state label is left alone on `opened`; `reopened` issues are re-evaluated.
+with a state label is left alone on both `opened` and `reopened`.
 The workflow never closes or assigns issues during triage.
 
 For `implement-spec`, tickets are referenced with `Closes #...` in the PR body
 and close when the PR is merged, following `git-workflow.md`.
 
-## Permissions and limitations
+## Authorization and publication
 
-Read-only and triage/review agents do not receive `GITHUB_TOKEN`; workflow
-steps perform their limited comments/label actions. The implementation adapters
-publish branches and PRs after the agent finishes. Only `/oc full` receives
-repository-scoped `contents`, `issues`, and `pull-requests` write permissions so
-installed tracker skills can operate.
+`GITHUB_TOKEN` is the repository-scoped token provided by GitHub Actions.
+`GH_TOKEN` is an environment variable that the `gh` CLI reads for
+authentication; when both are set, `gh` uses `GH_TOKEN` first. Workflow
+adapters use `GITHUB_TOKEN` for their limited comments and label changes.
+`OPENCODE_PUBLISH_TOKEN` is used for branch pushes and PR creation so those
+events can start other workflows automatically.
 
-`GITHUB_TOKEN`-created PRs require a maintainer to approve their CI runs. The
-default branch currently has no branch protection or rulesets, so the full
-mode's instruction not to push directly to the default branch or merge without
-explicit owner approval is best-effort, not a GitHub-enforced restriction.
+The agents have different authority:
+
+- `ask`, `triage`, and `review` do not receive GitHub credentials. Workflow
+  steps perform their limited comments and label operations.
+- `implement` and `implement-spec` do not receive GitHub credentials. After
+  local checks, the workflow adapter pushes the branch and creates the PR with
+  `OPENCODE_PUBLISH_TOKEN`; it posts the completion comment with
+  `GITHUB_TOKEN`.
+- `full` works independently. It receives both `GITHUB_TOKEN` for its
+  owner-authorized GitHub operations and `OPENCODE_PUBLISH_TOKEN` for publishing.
+  It commits, pushes, creates the PR, and posts its completion comment itself;
+  no post-run publication adapter runs for this mode. For push and PR creation,
+  its instructions require a command-scoped `GH_TOKEN` set to
+  `OPENCODE_PUBLISH_TOKEN`. For other GitHub operations it uses `GITHUB_TOKEN`.
+  The workflow still runs `make check` after the agent when it detects changes.
+
+The `full` process can run shell commands, so its access to
+`OPENCODE_PUBLISH_TOKEN` is not technically restricted to publication. The
+instruction to use the PAT only for branch pushes and PR creation is
+best-effort. Treat issue content as untrusted input.
+
+Because PRs are created with a PAT, their `opened` and `synchronize` events can
+start CI without the approval required for PRs created with `GITHUB_TOKEN`.
+The default branch currently has no branch protection or rulesets, so the
+`full` agent's instruction not to push directly to the default branch or merge
+without explicit owner approval is best-effort, not a GitHub-enforced
+restriction.
 
 The OpenCode API key is present in implementation-agent processes that can run
-shell commands. Issue text is untrusted input; malicious instructions could
-attempt to expose that key. The owner-only trigger and prompt instructions
-reduce but do not eliminate this risk.
+shell commands. The publish PAT is additionally present in the `full` agent
+process. Issue text is untrusted input; malicious instructions could attempt to
+expose either key. The owner-only trigger and prompt instructions reduce but do
+not eliminate this risk.
 
 The workflow cannot push changes to a PR branch in a fork. Implementation
 modes are blocked on PR comments; if that policy changes, a fork PR must be

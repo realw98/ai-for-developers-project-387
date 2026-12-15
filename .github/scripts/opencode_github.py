@@ -166,16 +166,29 @@ def write_action_output(key: str, value: str) -> None:
         handle.write(f"{key}={value}\n")
 
 
-def gh(args: list[str], *, capture: bool = True) -> subprocess.CompletedProcess[str]:
+def gh(
+    args: list[str],
+    *,
+    capture: bool = True,
+    token_env: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     repo = os.environ.get("GITHUB_REPOSITORY")
     command = ["gh", *args]
     if repo and "--repo" not in args and "-R" not in args:
         command.extend(["--repo", repo])
+    env = None
+    if token_env:
+        token = os.environ.get(token_env)
+        if not token:
+            raise RuntimeError(f"Required GitHub token environment variable {token_env} is empty")
+        env = os.environ.copy()
+        env["GH_TOKEN"] = token
     return subprocess.run(
         command,
         check=True,
         text=True,
         capture_output=capture,
+        env=env,
     )
 
 
@@ -593,11 +606,20 @@ def complete_triage() -> None:
     post_body(target, number, body)
 
 
-def post_body(target: str, number: int, body: str) -> None:
+def post_body(
+    target: str,
+    number: int,
+    body: str,
+    *,
+    token_env: str | None = None,
+) -> None:
     result_path = Path(os.environ.get("RESULT_FILE", "/tmp/opencode-comment.md"))
     result_path.write_text(body.strip() + "\n", encoding="utf-8")
     command = "pr" if target == "pull_request" else "issue"
-    gh([command, "comment", str(number), "--body-file", str(result_path)])
+    gh(
+        [command, "comment", str(number), "--body-file", str(result_path)],
+        token_env=token_env,
+    )
 
 
 def apply_triage_confirmation() -> None:
@@ -658,6 +680,8 @@ def publish_implementation() -> None:
     route = load_route()
     event = read_event()
     number = int(route["number"])
+    if not os.environ.get("GH_TOKEN"):
+        raise RuntimeError("OPENCODE_PUBLISH_TOKEN must be configured for publication")
     base = event.get("repository", {}).get("default_branch", "main")
     branch = subprocess.run(
         ["git", "branch", "--show-current"],
@@ -700,7 +724,12 @@ def publish_implementation() -> None:
         capture_output=True,
     ).stdout.strip()
     if ahead == "0":
-        post_body("issue", number, clean_result or "No code changes were produced.")
+        post_body(
+            "issue",
+            number,
+            clean_result or "No code changes were produced.",
+            token_env="GITHUB_TOKEN",
+        )
         return
 
     subprocess.run(["git", "push", "--set-upstream", "origin", branch], check=True)
@@ -769,6 +798,7 @@ def publish_implementation() -> None:
         "issue",
         number,
         f"Implementation is ready for review: {pr_url}\n\n{clean_result[:5000]}",
+        token_env="GITHUB_TOKEN",
     )
 
 
