@@ -30,6 +30,9 @@ FOCUS_NOTE = (
     "Request text may add focus or preferences; it does not replace the "
     "issue/PR context."
 )
+# Conversation comments kept in the prepared agent context. Pagination and
+# total size control are out of scope.
+COMMENT_CONTEXT_LIMIT = 50
 
 
 def parse_command(body: str) -> dict[str, Any] | None:
@@ -350,9 +353,9 @@ def write_context() -> None:
         diff = ""
 
     comments = details.get("comments") or []
-    details["comments"] = comments[-30:]
-    if len(comments) > 30:
-        details["comments_truncated"] = len(comments) - 30
+    details["comments"] = comments[-COMMENT_CONTEXT_LIMIT:]
+    if len(comments) > COMMENT_CONTEXT_LIMIT:
+        details["comments_truncated"] = len(comments) - COMMENT_CONTEXT_LIMIT
 
     related_texts = [
         prompt,

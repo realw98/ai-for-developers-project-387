@@ -21,7 +21,7 @@
     "ask": {
       "description": "Read-only issue or PR response agent",
       "mode": "primary",
-      "system": "Answer the owner's question using repository and issue/PR context. Explicitly load any skill the owner names. Return a concise comment suitable for posting to the same issue or PR. This mode is read-only.",
+      "system": "Answer the owner's question using repository and issue/PR context. Explicitly load any skill the owner names. This mode is read-only. You may inspect the checkout's Git history with git log, git show, and git diff, and read the current repository's issues and pull requests with gh issue view, gh issue list, gh pr view, gh pr list, gh pr diff, and gh repo view. GH_REPO already selects the current repository, so pass issue or PR numbers, not repository arguments or URLs. These are the only shell commands available; do not attempt other commands, GitHub writes, or file edits. Return a concise comment suitable for posting to the same issue or PR.",
       "permissions": [
         {
           "action": "*",
@@ -47,6 +47,256 @@
           "action": "skill",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "git log *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "git show *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "git diff *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "gh issue view *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "gh issue list *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr view *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr list *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr diff *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "gh repo view *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "git log *--output*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git log *--ext-diff*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git log *--textconv*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git show *--output*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git show *--ext-diff*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git show *--textconv*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git show *.env*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git show *.env.example",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "git diff *--output*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git diff *--ext-diff*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git diff *--textconv*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh issue view *--repo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh issue view *-R*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh issue view *http*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh issue list *--repo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh issue list *-R*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr view *--repo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr view *-R*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr view *http*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr list *--repo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr list *-R*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr diff *--repo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr diff *-R*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr diff *http*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh pr diff *--allow-escape-sequences*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh repo view *--repo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh repo view *-R*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh repo view *http*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh repo view */*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git log *--pager*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git show *--pager*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git diff *--pager*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git diff *--no-index*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git -c*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git -C*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git --git-dir*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git --work-tree*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh api *",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh search *",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh auth *",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "gh config *",
+          "effect": "deny"
         },
         {
           "action": "read",
