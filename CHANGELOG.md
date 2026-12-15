@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.8.1...v0.9.0) (2026-12-15)
+
+
+### Features
+
+* allow read-only git and gh commands for /oc ask ([#16](https://github.com/realw98/ai-for-developers-project-387/issues/16)) ([#17](https://github.com/realw98/ai-for-developers-project-387/issues/17)) ([80c4aaa](https://github.com/realw98/ai-for-developers-project-387/commit/80c4aaae5354b9a55c381e41c60c217b17ea32a6))
+* publish OpenCode changes with PAT ([#11](https://github.com/realw98/ai-for-developers-project-387/issues/11)) ([76cee4f](https://github.com/realw98/ai-for-developers-project-387/commit/76cee4fdd7c10254ef81204e1d74b8f18a580e1a))
+
 ## [0.8.1](https://github.com/realw98/ai-for-developers-project-387/compare/v0.8.0...v0.8.1) (2026-12-14)
 
 
