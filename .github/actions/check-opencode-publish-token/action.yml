@@ -1,0 +1,20 @@
+name: Check OpenCode publish token
+description: Fail fast when the publication PAT is not configured
+
+inputs:
+  token:
+    description: Fine-grained PAT used to publish branches and pull requests
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Require publication token
+      shell: bash
+      env:
+        OPENCODE_PUBLISH_TOKEN: ${{ inputs.token }}
+      run: |
+        if [ -z "$OPENCODE_PUBLISH_TOKEN" ]; then
+          echo "::error::Set the OPENCODE_PUBLISH_TOKEN repository secret."
+          exit 1
+        fi

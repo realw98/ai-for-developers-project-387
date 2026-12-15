@@ -223,6 +223,11 @@ jobs:
           ROUTE_DATA: ${{ needs.route.outputs.data }}
         run: python3 .github/scripts/opencode_github.py prepare-branch
 
+      - name: Check publication token
+        uses: ./.github/actions/check-opencode-publish-token
+        with:
+          token: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
+
       - name: Install project toolchain
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
@@ -263,7 +268,8 @@ jobs:
 
       - name: Publish branch and PR
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
           RESULT_FILE: ${{ runner.temp }}/opencode-result.md
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
@@ -290,6 +296,11 @@ jobs:
           ROUTE_DATA: ${{ needs.route.outputs.data }}
         run: python3 .github/scripts/opencode_github.py prepare-branch
 
+      - name: Check publication token
+        uses: ./.github/actions/check-opencode-publish-token
+        with:
+          token: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
+
       - name: Install project toolchain
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
@@ -315,6 +326,7 @@ jobs:
           OPENCODE_CONFIG_CONTENT: '{"mcp":{"servers":{"render":{"disabled":true}}}}'
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
+          OPENCODE_PUBLISH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
           RESULT_FILE: ${{ runner.temp }}/opencode-result.md
@@ -329,11 +341,3 @@ jobs:
       - name: Run project quality gates
         if: ${{ steps.changes.outputs.changed == 'true' }}
         run: make check
-
-      - name: Publish implementation if needed
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ROUTE_DATA: ${{ needs.route.outputs.data }}
-          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
-          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
-        run: python3 .github/scripts/opencode_github.py publish

@@ -1,8 +1,18 @@
 import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from opencode_github import configured_model, parse_command, route_event
+from opencode_github import (
+    apply_labels,
+    complete_triage,
+    configured_model,
+    gh,
+    parse_command,
+    route_event,
+)
 
 
 class ParseCommandTests(unittest.TestCase):
@@ -30,6 +40,20 @@ class ParseCommandTests(unittest.TestCase):
             "opencode/glm-5.3",
         )
         self.assertEqual(configured_model("ask", config_path), global_model)
+
+    def test_full_agent_is_told_to_use_publish_token_for_publication(self):
+        repository_root = Path(__file__).resolve().parents[2]
+        config = json.loads(
+            (repository_root / ".github" / "opencode-ci.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        instructions = config["agents"]["full"]["system"]
+
+        self.assertIn("OPENCODE_PUBLISH_TOKEN", instructions)
+        self.assertIn("GH_TOKEN", instructions)
+        self.assertIn("git push", instructions)
+        self.assertIn("gh pr create", instructions)
 
     def test_alias_and_mode_are_parsed(self):
         parsed = parse_command("/oc implement fix booking\nAlso add a regression test")
@@ -207,7 +231,7 @@ class RouteEventTests(unittest.TestCase):
 
         self.assertEqual(route["mode"], "ignore")
 
-    def test_reopened_issue_with_needs_triage_label_is_left_untouched(self):
+    def test_reopened_issue_with_state_label_starts_auto_triage(self):
         route = route_event(
             "issues",
             {
@@ -220,7 +244,108 @@ class RouteEventTests(unittest.TestCase):
             "realw98",
         )
 
-        self.assertEqual(route["mode"], "ignore")
+        self.assertEqual(route["mode"], "auto-triage")
+        self.assertEqual(route["action"], "reopened")
+
+
+class TriageCompletionTests(unittest.TestCase):
+    def test_reopened_issue_replaces_role_labels_and_preserves_others(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = Path(directory) / "triage-result.json"
+            result_path.write_text(
+                json.dumps(
+                    {
+                        "category": "enhancement",
+                        "state": "wontfix",
+                        "comment": "",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            route_data = {
+                "mode": "auto-triage",
+                "target": "issue",
+                "number": 42,
+                "action": "reopened",
+            }
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "RESULT_FILE": str(result_path),
+                    },
+                ),
+                patch(
+                    "opencode_github.current_labels",
+                    return_value={"bug", "needs-triage", "custom-label"},
+                ),
+                patch("opencode_github.apply_labels") as apply,
+                patch("opencode_github.post_body") as post,
+            ):
+                complete_triage()
+
+        apply.assert_called_once_with(
+            "issue", 42, "enhancement", "wontfix"
+        )
+        post.assert_not_called()
+
+    @patch("opencode_github.current_labels")
+    @patch("opencode_github.gh")
+    def test_apply_labels_preserves_unrelated_labels(self, gh, current_labels):
+        current_labels.return_value = {"bug", "needs-info", "custom-label"}
+
+        apply_labels("issue", 42, "enhancement", "ready-for-agent")
+
+        gh.assert_called_once_with(
+            [
+                "issue",
+                "edit",
+                "42",
+                "--remove-label",
+                "bug",
+                "--remove-label",
+                "needs-info",
+                "--add-label",
+                "enhancement",
+                "--add-label",
+                "ready-for-agent",
+            ]
+        )
+
+
+class GitHubCommandTests(unittest.TestCase):
+    @patch.dict(
+        os.environ,
+        {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GH_TOKEN": "publish-token",
+            "GITHUB_TOKEN": "actions-token",
+        },
+        clear=True,
+    )
+    @patch("opencode_github.subprocess.run")
+    def test_gh_can_select_actions_token_for_adapter_comments(self, run):
+        gh(["issue", "comment", "7"], token_env="GITHUB_TOKEN")
+
+        self.assertEqual(run.call_args.args[0][:3], ["gh", "issue", "comment"])
+        self.assertEqual(run.call_args.kwargs["env"]["GH_TOKEN"], "actions-token")
+
+    @patch.dict(
+        os.environ,
+        {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GH_TOKEN": "publish-token",
+        },
+        clear=True,
+    )
+    @patch("opencode_github.subprocess.run")
+    def test_gh_rejects_missing_explicit_token(self, run):
+        with self.assertRaisesRegex(RuntimeError, "GITHUB_TOKEN is empty"):
+            gh(["issue", "comment", "7"], token_env="GITHUB_TOKEN")
+
+        run.assert_not_called()
 
 
 if __name__ == "__main__":
