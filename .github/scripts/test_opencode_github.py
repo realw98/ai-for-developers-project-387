@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,7 @@ from opencode_github import (
     gh,
     parse_command,
     route_event,
+    write_context,
 )
 
 
@@ -346,6 +348,377 @@ class GitHubCommandTests(unittest.TestCase):
             gh(["issue", "comment", "7"], token_env="GITHUB_TOKEN")
 
         run.assert_not_called()
+
+
+class AskShellPermissionsTests(unittest.TestCase):
+    """Effective ask policy for shell commands.
+
+    OpenCode matches whole-value wildcards (`*` is any run of characters,
+    `?` is one), the last matching rule wins, and a shell pattern ending in
+    ` *` also matches the command without arguments. These tests model that
+    documented matching against `.github/opencode-ci.json`. Pattern rules do
+    not validate argv, so the assertions describe the intended surface, not
+    a strict sandbox guarantee.
+    """
+
+    @staticmethod
+    def ask_permissions():
+        repository_root = Path(__file__).resolve().parents[2]
+        config = json.loads(
+            (repository_root / ".github" / "opencode-ci.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        return config["agents"]["ask"]["permissions"]
+
+    @staticmethod
+    def wildcard_fullmatch(pattern, value):
+        parts = []
+        for character in pattern:
+            if character == "*":
+                parts.append(".*")
+            elif character == "?":
+                parts.append(".")
+            else:
+                parts.append(re.escape(character))
+        return re.fullmatch("".join(parts), value) is not None
+
+    @classmethod
+    def rule_matches(cls, pattern, value):
+        if cls.wildcard_fullmatch(pattern, value):
+            return True
+        return pattern.endswith(" *") and cls.wildcard_fullmatch(
+            pattern[:-2], value
+        )
+
+    @classmethod
+    def evaluate(cls, action, resource):
+        effect = "deny"
+        for rule in cls.ask_permissions():
+            if cls.rule_matches(rule["action"], action) and cls.rule_matches(
+                rule["resource"], resource
+            ):
+                effect = rule["effect"]
+        return effect
+
+    @classmethod
+    def shell_effect(cls, command):
+        # The OpenCode scanner extracts subcommands and applies the rules to
+        # each one, so a compound command passes only when every part is
+        # allowed. Dynamic syntax such as substitution cannot be analyzed
+        # safely and fails closed while deny rules exist.
+        if "$(" in command or "`" in command:
+            return "deny"
+        parts = [
+            part
+            for part in re.split(r"\s*(?:&&|\|\||;|\||\n)\s*", command)
+            if part
+        ]
+        effects = [cls.evaluate("shell", part) for part in parts]
+        return "allow" if all(effect == "allow" for effect in effects) else "deny"
+
+    def test_read_only_git_commands_are_allowed(self):
+        for command in (
+            "git log",
+            "git log --oneline -n 20",
+            "git show",
+            "git show HEAD --stat",
+            "git show 76cee4f:README.md",
+            "git diff",
+            "git diff HEAD~3 --stat",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "allow")
+
+    def test_read_only_gh_commands_are_allowed(self):
+        for command in (
+            "gh issue view 16",
+            "gh issue view 16 --json body,comments",
+            "gh issue list --state all --limit 30",
+            "gh pr view 7",
+            "gh pr view 7 --json baseRefName,headRefOid",
+            "gh pr list --limit 20",
+            "gh pr diff 7",
+            "gh pr diff 7 --color never",
+            "gh repo view",
+            "gh repo view --json description",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "allow")
+
+
+    def test_known_dangerous_git_arguments_are_denied(self):
+        for command in (
+            "git log --output=/tmp/x",
+            "git log --output /tmp/x",
+            "git log --ext-diff",
+            "git log --textconv",
+            "git show --output=/tmp/x",
+            "git show --ext-diff",
+            "git show --textconv",
+            "git diff --output=/tmp/x",
+            "git diff --ext-diff",
+            "git diff --textconv",
+            "git diff --no-index /etc/hosts /etc/passwd",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "deny")
+
+    def test_gh_repository_overrides_and_external_urls_are_denied(self):
+        for command in (
+            "gh issue view 16 --repo other/other",
+            "gh issue view 16 -R other/other",
+            "gh issue view https://github.com/other/other/issues/5",
+            "gh issue list --repo other/other",
+            "gh issue list -R other/other",
+            "gh pr view 7 --repo other/other",
+            "gh pr view 7 -R other/other",
+            "gh pr view https://github.com/other/other/pull/5",
+            "gh pr list --repo other/other",
+            "gh pr list -R other/other",
+            "gh pr diff 7 --repo other/other",
+            "gh pr diff 7 -R other/other",
+            "gh pr diff https://github.com/other/other/pull/5",
+            "gh repo view other/other",
+            "gh repo view https://github.com/other/other",
+            "gh repo view --repo other/other",
+            "gh repo view -R other/other",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "deny")
+
+
+    def test_git_writes_and_unlisted_git_commands_stay_denied(self):
+        for command in (
+            "git push origin main",
+            "git fetch origin",
+            "git checkout main",
+            "git switch -c feature",
+            "git config user.name x",
+            "git commit -m x",
+            "git add -A",
+            "git clone https://example.com/x",
+            "git init",
+            "git tag v1",
+            "git apply patch.diff",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "deny")
+
+    def test_git_global_options_before_the_subcommand_stay_denied(self):
+        for command in (
+            "git -C /tmp log",
+            "git --git-dir=/tmp/repo.git log",
+            "git --work-tree=/tmp log",
+            "git --no-pager log",
+            "git -c diff.external=evil log",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "deny")
+
+    def test_gh_commands_outside_the_allowlist_stay_denied(self):
+        for command in (
+            "gh api repos/owner/repo",
+            "gh search issues error",
+            "gh auth status",
+            "gh auth login",
+            "gh config set editor vim",
+            "gh issue close 5",
+            "gh issue comment 5 --body hi",
+            "gh issue create --title x",
+            "gh issue edit 5",
+            "gh pr create --title x",
+            "gh pr merge 7",
+            "gh pr close 7",
+            "gh pr checkout 7",
+            "gh run watch",
+            "gh secret list",
+            "gh workflow list",
+            "gh release list",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "deny")
+
+    def test_arbitrary_shell_stays_denied(self):
+        for command in (
+            "rm -rf /",
+            "python3 -c print('hi')",
+            "curl https://example.com",
+            "cat /etc/passwd",
+            "echo hi",
+            "make check",
+            "node -e 1",
+            "bash -c ls",
+            "GH_REPO=other/other gh issue view 5",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "deny")
+
+    def test_pipeline_denies_when_any_subcommand_is_denied(self):
+        # The OpenCode scanner applies permission rules to every extracted
+        # subcommand, so a pipeline or chain cannot smuggle a denied
+        # command behind an allowed one.
+        self.assertEqual(self.shell_effect("git log --oneline -n 5"), "allow")
+        self.assertEqual(self.shell_effect("head -5"), "deny")
+        self.assertEqual(
+            self.shell_effect("git log --oneline | head -5"), "deny"
+        )
+        self.assertEqual(
+            self.shell_effect("git log && git push origin main"), "deny"
+        )
+        self.assertEqual(self.shell_effect("git log; rm -rf /"), "deny")
+
+    def test_dynamic_shell_syntax_fails_closed(self):
+        for command in (
+            "git log --format=$(git push origin main)",
+            "git log `rm -rf /`",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "deny")
+
+    def test_pager_and_no_index_arguments_are_denied(self):
+        for command in (
+            "git log --pager",
+            "git show --pager",
+            "git diff --pager",
+            "git diff --no-index /etc/passwd /etc/hosts",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "deny")
+
+    def test_post_subcommand_no_pager_stays_allowed(self):
+        # `--no-pager` after the subcommand is safe; only the pre-subcommand
+        # `git --no-pager ...` form is denied as an unlisted command.
+        self.assertEqual(
+            self.shell_effect("git log --no-pager --stat"), "allow"
+        )
+        self.assertEqual(self.shell_effect("git diff --no-ext-diff HEAD"), "allow")
+
+    def test_git_boundary_option_forms_stay_denied(self):
+        for command in (
+            "git -C/tmp log",
+            "git -c pager.log=less log",
+            "git --git-dir /tmp/repo.git log",
+            "git --work-tree /tmp log",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "deny")
+
+    def test_edit_and_other_tool_actions_stay_denied(self):
+        for action in ("edit", "write", "subagent", "webfetch", "websearch"):
+            with self.subTest(action=action):
+                self.assertEqual(self.evaluate(action, "anything"), "deny")
+
+    def test_read_tools_keep_their_existing_posture(self):
+        self.assertEqual(self.evaluate("read", "README.md"), "allow")
+        self.assertEqual(self.evaluate("read", ".env"), "deny")
+        self.assertEqual(self.evaluate("read", "frontend/.env"), "deny")
+        self.assertEqual(self.evaluate("read", ".env.example"), "allow")
+
+
+class AskWorkflowTests(unittest.TestCase):
+    @staticmethod
+    def workflow():
+        repository_root = Path(__file__).resolve().parents[2]
+        return (
+            repository_root / ".github" / "workflows" / "opencode.yml"
+        ).read_text(encoding="utf-8")
+
+    @classmethod
+    def job(cls, name):
+        workflow = cls.workflow()
+        header = f"\n  {name}:\n"
+        start = workflow.index(header)
+        next_job = re.compile(r"\n  [a-zA-Z][a-zA-Z-]*:\n").search(
+            workflow, start + len(header)
+        )
+        return workflow[start : next_job.start() if next_job else len(workflow)]
+
+    @staticmethod
+    def step(job_text, name):
+        marker = f"- name: {name}\n"
+        start = job_text.index(marker)
+        next_step = job_text.find("\n      - name:", start + len(marker))
+        return job_text[start : next_step if next_step != -1 else len(job_text)]
+
+    def test_ask_checkout_provides_reachable_git_history(self):
+        checkout = self.step(self.job("ask"), "Check out repository")
+
+        self.assertIn("fetch-depth: 0", checkout)
+        self.assertIn("persist-credentials: false", checkout)
+
+    def test_ask_agent_step_receives_github_token_and_default_repo(self):
+        run = self.step(self.job("ask"), "Run read-only agent")
+
+        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", run)
+        self.assertIn("GH_REPO: ${{ github.repository }}", run)
+        self.assertIn("GIT_PAGER: cat", run)
+        self.assertNotIn("OPENCODE_PUBLISH_TOKEN", run)
+        self.assertNotIn("GH_TOKEN:", run)
+
+    def test_ask_job_never_receives_the_publish_token(self):
+        self.assertNotIn("OPENCODE_PUBLISH_TOKEN", self.job("ask"))
+
+    def test_ask_job_keeps_its_documented_token_scopes(self):
+        ask = self.job("ask")
+
+        self.assertIn("issues: write", ask)
+        self.assertIn("pull-requests: write", ask)
+
+
+class WriteContextTests(unittest.TestCase):
+    def test_context_keeps_the_last_50_comments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            context_path = Path(directory) / "opencode-context.md"
+            comments = [
+                {"body": f"comment {index}", "author": {"login": "user"}}
+                for index in range(60)
+            ]
+            details = {
+                "number": 7,
+                "title": "Title",
+                "body": "Body",
+                "url": "https://example.com/7",
+                "state": "open",
+                "labels": [],
+                "comments": comments,
+            }
+            route_data = {
+                "mode": "ask",
+                "target": "issue",
+                "number": 7,
+                "prompt": "Explain the release flow",
+            }
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "CONTEXT_FILE": str(context_path),
+                    },
+                ),
+                patch("opencode_github.read_event", return_value={}),
+                patch(
+                    "opencode_github.referenced_issue_context",
+                    return_value=[],
+                ),
+                patch("opencode_github.gh") as gh_mock,
+            ):
+                gh_mock.return_value.stdout = json.dumps(details)
+
+                write_context()
+
+            content = context_path.read_text(encoding="utf-8")
+            fenced = re.search(r"```json\n(.*)\n```", content, re.DOTALL)
+            context = json.loads(fenced.group(1))
+            kept = context["issue_or_pr"]["comments"]
+
+            self.assertEqual(len(kept), 50)
+            self.assertEqual(kept[0]["body"], "comment 10")
+            self.assertEqual(kept[-1]["body"], "comment 59")
+            self.assertEqual(
+                context["issue_or_pr"]["comments_truncated"], 10
+            )
 
 
 if __name__ == "__main__":

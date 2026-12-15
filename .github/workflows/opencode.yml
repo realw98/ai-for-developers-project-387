@@ -67,6 +67,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # Full history reachable from this checkout; the agent cannot fetch.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up OpenCode
@@ -84,6 +86,11 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
           OPENCODE_CONFIG_CONTENT: '{"mcp":{"servers":{"render":{"disabled":true}}}}'
+          # Read-only behaviour of the agent is enforced by the command
+          # allowlist in .github/opencode-ci.json, not by this token's scope.
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GIT_PAGER: cat
           ROUTE_DATA: ${{ needs.route.outputs.data }}
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
           RESULT_FILE: ${{ runner.temp }}/opencode-result.md

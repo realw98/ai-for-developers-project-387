@@ -27,7 +27,7 @@ Use `/opencode` or `/oc` at the start of a comment:
 
 | Form | Behaviour |
 | --- | --- |
-| `/oc ask <request>` | Read-only response |
+| `/oc ask <request>` | Read-only response; may inspect Git history and this repository's issues and PRs |
 | `/oc triage [request]` | Recommend category/state for the current issue or PR; await an explicit confirmation |
 | `/oc triage apply bug needs-info` | Apply the named, allowlisted triage labels |
 | `/oc implement [request]` | Implement the current issue on a new branch and open a PR |
@@ -61,19 +61,74 @@ The workflow never closes or assigns issues during triage.
 For `implement-spec`, tickets are referenced with `Closes #...` in the PR body
 and close when the PR is merged, following `git-workflow.md`.
 
+## Read-only shell access for `ask`
+
+The `ask` agent can run a small, agreed set of read-oriented commands through
+the shell tool:
+
+- Git: `git log`, `git show`, `git diff`.
+- GitHub CLI: `gh issue view`, `gh issue list`, `gh pr view`, `gh pr list`,
+  `gh pr diff`, `gh repo view`.
+
+The ask checkout fetches the Git history reachable from it (`fetch-depth: 0`),
+so the agent can read the commit history and show the contents of selected
+commits. It cannot fetch, check out, switch, or change refs: Git write
+commands stay denied, as do `gh api`, `gh search`, `gh auth`, `gh config`,
+arbitrary shell commands, other executables, and all file edits. Every other
+tool and action keeps the deny-all baseline.
+
+The OpenCode step receives `GITHUB_TOKEN` (the job token, which has
+`issues: write` and `pull-requests: write`) and `GH_REPO` pointing at the
+current repository, but never `OPENCODE_PUBLISH_TOKEN`. `gh` commands therefore
+target the current repository by default and can read issues and pull requests
+beyond the current thread. Read-only behaviour is enforced by the command
+allowlist, not by the token's scope, so it is best-effort: the token itself
+could perform GitHub writes if a command escaped the pattern rules.
+
+Known dangerous arguments are denied by additional pattern rules: Git output
+flags that write files (`--output`), external diff and text conversion
+handlers (`--ext-diff`, `--textconv`), and GitHub repository overrides
+(`--repo`, `-R`) or external issue/PR URLs and repository arguments. The
+pager is disabled with `GIT_PAGER=cat`. OpenCode permission rules match
+command patterns, not a validated argument list, so these denials are
+best-effort too: they are not OS-level isolation and do not check every
+argument. External diff and textconv drivers are additionally not configured in
+the checkout, because the runner-side Git configuration is owned by the
+workflow, not by repository content. `GH_REPO` is not a strict boundary
+either: explicit arguments or URLs that slip past the pattern rules could
+address another repository, and public data of other repositories can be
+readable without any token.
+
+The allowlist and the dangerous-argument denials are covered by tests in
+`.github/scripts/test_opencode_github.py`. The tests model OpenCode's
+documented pattern matching (whole-value wildcards, last matching rule wins,
+a ` *` pattern also matching the bare command); they assert the intended
+surface and do not claim a guarantee against pattern bypass.
+
+In the prepared issue/PR context, the workflow keeps the last 50 conversation
+comments instead of 30. Pagination and total context size control are out of
+scope.
+
 ## Authorization and publication
 
 `GITHUB_TOKEN` is the repository-scoped token provided by GitHub Actions.
 `GH_TOKEN` is an environment variable that the `gh` CLI reads for
-authentication; when both are set, `gh` uses `GH_TOKEN` first. Workflow
+authentication; when both are set, `gh` uses `GH_TOKEN` first, and when only
+`GITHUB_TOKEN` is set, `gh` uses that token instead. The ask agent relies on
+the second form. Workflow
 adapters use `GITHUB_TOKEN` for their limited comments and label changes.
 `OPENCODE_PUBLISH_TOKEN` is used for branch pushes and PR creation so those
 events can start other workflows automatically.
 
 The agents have different authority:
 
-- `ask`, `triage`, and `review` do not receive GitHub credentials. Workflow
-  steps perform their limited comments and label operations.
+- `triage` and `review` do not receive GitHub credentials. Workflow steps
+  perform their limited comments and label operations.
+- `ask` receives `GITHUB_TOKEN` and `GH_REPO` so its allowlisted read-only
+  `git`/`gh` commands can work; it never receives `OPENCODE_PUBLISH_TOKEN`.
+  Workflow steps still post its comment. Its read-only behaviour is a
+  best-effort command allowlist, not a token restriction; see
+  "Read-only shell access for `ask`".
 - `implement` and `implement-spec` do not receive GitHub credentials. After
   local checks, the workflow adapter pushes the branch and creates the PR with
   `OPENCODE_PUBLISH_TOKEN`; it posts the completion comment with
@@ -99,7 +154,8 @@ without explicit owner approval is best-effort, not a GitHub-enforced
 restriction.
 
 The OpenCode API key is present in implementation-agent processes that can run
-shell commands. The publish PAT is additionally present in the `full` agent
+shell commands, and in the `ask` agent process behind its narrow read-only
+command allowlist. The publish PAT is additionally present in the `full` agent
 process. Issue text is untrusted input; malicious instructions could attempt to
 expose either key. The owner-only trigger and prompt instructions reduce but do
 not eliminate this risk.
