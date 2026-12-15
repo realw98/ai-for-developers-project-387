@@ -87,11 +87,18 @@ could perform GitHub writes if a command escaped the pattern rules.
 
 Known dangerous arguments are denied by additional pattern rules: Git output
 flags that write files (`--output`), external diff and text conversion
-handlers (`--ext-diff`, `--textconv`), pager flags (`--pager`), arbitrary
+handlers (`--ext-diff`, `--textconv`), arbitrary
 file reads outside the repository (`git diff --no-index`), pre-subcommand Git
-boundary options (`git -c`, `git -C`, `--git-dir`, `--work-tree`), and GitHub
+boundary options (`git -c`, `git -C`, `--git-dir`, `--work-tree`), `gh pr
+diff --allow-escape-sequences`, and GitHub
 repository overrides (`--repo`, `-R`) or external issue/PR URLs and repository
-arguments. The pager is also disabled with `GIT_PAGER=cat`. OpenCode
+arguments. A belt-and-suspenders rule also denies `--pager`-style arguments;
+the real pager control is `GIT_PAGER=cat`, and the pre-subcommand
+`--no-pager`/`--paginate` forms stay outside the allowlist. `git show
+<commit>:<path>` is denied for `.env`-style paths, mirroring the read tool's
+deny with `.env.example` still allowed; path-based disclosure through `git
+log`/`git diff` arguments remains covered only by the general caveats below
+and by the secret scanning in `make check`. OpenCode
 permission rules match
 command patterns, not a validated argument list, so these denials are
 best-effort too: they are not OS-level isolation and do not check every

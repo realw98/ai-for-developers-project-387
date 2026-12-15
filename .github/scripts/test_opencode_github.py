@@ -464,6 +464,23 @@ class AskShellPermissionsTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.shell_effect(command), "deny")
 
+    def test_git_show_env_paths_mirror_the_read_deny(self):
+        # `git show <rev>:<path>` reaches shell, not the read tool, so the
+        # .env deny needs a shell-side mirror; .env.example stays readable,
+        # matching the read policy.
+        for command in (
+            "git show HEAD:backend/.env",
+            "git show 76cee4f:.env",
+            "git show HEAD:frontend/.env.local",
+            "git show HEAD:backend/.env --stat",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell_effect(command), "deny")
+
+        self.assertEqual(
+            self.shell_effect("git show HEAD:.env.example"), "allow"
+        )
+
     def test_gh_repository_overrides_and_external_urls_are_denied(self):
         for command in (
             "gh issue view 16 --repo other/other",

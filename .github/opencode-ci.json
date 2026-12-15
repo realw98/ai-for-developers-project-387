@@ -125,6 +125,16 @@
         },
         {
           "action": "shell",
+          "resource": "git show *.env*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git show *.env.example",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
           "resource": "git diff *--output*",
           "effect": "deny"
         },
