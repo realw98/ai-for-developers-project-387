@@ -2350,29 +2350,268 @@ class WriteContextTests(unittest.TestCase):
 
 
 class PrepareBranchTests(unittest.TestCase):
-    def test_issue_implementation_keeps_the_prepared_issue_branch(self):
-        route_data = {
-            "mode": "implement",
-            "target": "issue",
-            "number": 7,
+    @staticmethod
+    def completed(stdout=""):
+        return type(
+            "Result",
+            (),
+            {"returncode": 0, "stdout": stdout, "stderr": ""},
+        )
+
+    @staticmethod
+    def route_data():
+        return {"mode": "implement", "target": "issue", "number": 7}
+
+    @staticmethod
+    def pull_request(
+        number,
+        state="OPEN",
+        branch="feat/issue-7",
+        body="## Summary\n\nWork\n\nRefs #7\n",
+        cross_repository=False,
+    ):
+        return {
+            "number": number,
+            "state": state,
+            "title": f"Title (#{number})",
+            "url": f"https://example.com/pull/{number}",
+            "body": body,
+            "headRefName": branch,
+            "isCrossRepository": cross_repository,
         }
+
+    def prepare(self, pull_requests, run_side_effect):
+        """Run prepare_branch over mocked GitHub and Git, return the mocks."""
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ROUTE_DATA": json.dumps(self.route_data()),
+                    "GH_TOKEN": "read-token",
+                },
+                clear=True,
+            ),
+            patch(
+                "opencode_github.gh",
+                return_value=type(
+                    "Result", (), {"stdout": json.dumps(pull_requests)}
+                )(),
+            ),
+            patch(
+                "opencode_github.subprocess.run",
+                side_effect=run_side_effect,
+            ) as run_mock,
+            patch("opencode_github.post_body") as post_mock,
+        ):
+            prepare_branch()
+        return run_mock, post_mock
+
+    def test_issue_implementation_creates_the_named_branch(self):
+        def run(_command, **_kwargs):
+            return self.completed()
+
+        run_mock, _post = self.prepare([], run)
+
+        commands = [call.args[0] for call in run_mock.call_args_list]
+        self.assertIn(["git", "switch", "-c", "feat/issue-7"], commands)
+        self.assertNotIn(
+            ["git", "switch", "-c", "opencode/issue-7-123"],
+            commands,
+        )
+
+    def test_issue_implementation_reuses_the_matching_open_pr_branch(self):
+        def run(_command, **_kwargs):
+            return self.completed()
+
+        run_mock, _post = self.prepare(
+            [self.pull_request(31, branch="feat/issue-7")], run
+        )
+
+        commands = [call.args[0] for call in run_mock.call_args_list]
+        self.assertIn(
+            ["git", "fetch", "origin", "refs/heads/feat/issue-7"],
+            commands,
+        )
+        self.assertIn(
+            ["git", "switch", "-c", "feat/issue-7", "FETCH_HEAD"],
+            commands,
+        )
+        fetch = next(
+            call
+            for call in run_mock.call_args_list
+            if call.args[0][:2] == ["git", "fetch"]
+        )
+        self.assertIn("GIT_CONFIG_VALUE_0", fetch.kwargs["env"])
+
+    def test_issue_implementation_reuses_a_legacy_open_pr_branch(self):
+        def run(_command, **_kwargs):
+            return self.completed()
+
+        run_mock, _post = self.prepare(
+            [
+                self.pull_request(
+                    26,
+                    branch="opencode/issue-7-50286859483",
+                )
+            ],
+            run,
+        )
+
+        commands = [call.args[0] for call in run_mock.call_args_list]
+        self.assertIn(
+            [
+                "git",
+                "fetch",
+                "origin",
+                "refs/heads/opencode/issue-7-50286859483",
+            ],
+            commands,
+        )
+        self.assertIn(
+            [
+                "git",
+                "switch",
+                "-c",
+                "opencode/issue-7-50286859483",
+                "FETCH_HEAD",
+            ],
+            commands,
+        )
+
+    def test_issue_implementation_stops_on_several_matching_open_prs(self):
+        pull_requests = [
+            self.pull_request(31, branch="feat/issue-7"),
+            self.pull_request(
+                32,
+                branch="opencode/issue-7-999",
+                body="## Summary\n\nWork\n\nCloses #7\n",
+            ),
+        ]
 
         with (
             patch.dict(
                 os.environ,
                 {
-                    "ROUTE_DATA": json.dumps(route_data),
-                    "GITHUB_RUN_ID": "123",
+                    "ROUTE_DATA": json.dumps(self.route_data()),
+                    "GH_TOKEN": "read-token",
                 },
                 clear=True,
             ),
+            patch(
+                "opencode_github.gh",
+                return_value=type(
+                    "Result", (), {"stdout": json.dumps(pull_requests)}
+                )(),
+            ),
             patch("opencode_github.subprocess.run") as run,
+            patch("opencode_github.post_body") as post,
+            self.assertRaisesRegex(
+                RuntimeError,
+                "Several open pull requests",
+            ),
         ):
             prepare_branch()
 
-        run.assert_called_once_with(
-            ["git", "switch", "-c", "opencode/issue-7-123"],
-            check=True,
+        run.assert_not_called()
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[:2], ("issue", 7))
+        self.assertEqual(
+            post.call_args.kwargs.get("token_env"),
+            "OPENCODE_PUBLISH_TOKEN",
+        )
+        self.assertIn("https://example.com/pull/31", post.call_args.args[2])
+        self.assertIn("https://example.com/pull/32", post.call_args.args[2])
+
+    def test_issue_implementation_stops_when_matches_are_closed_or_merged(self):
+        pull_requests = [
+            self.pull_request(31, state="MERGED", branch="feat/issue-7"),
+            self.pull_request(30, state="CLOSED", branch="opencode/issue-7-9"),
+        ]
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ROUTE_DATA": json.dumps(self.route_data()),
+                    "GH_TOKEN": "read-token",
+                },
+                clear=True,
+            ),
+            patch(
+                "opencode_github.gh",
+                return_value=type(
+                    "Result", (), {"stdout": json.dumps(pull_requests)}
+                )(),
+            ),
+            patch("opencode_github.subprocess.run") as run,
+            patch("opencode_github.post_body") as post,
+            self.assertRaisesRegex(RuntimeError, "closed or merged"),
+        ):
+            prepare_branch()
+
+        run.assert_not_called()
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[:2], ("issue", 7))
+        self.assertEqual(
+            post.call_args.kwargs.get("token_env"),
+            "OPENCODE_PUBLISH_TOKEN",
+        )
+        self.assertIn("https://example.com/pull/31", post.call_args.args[2])
+        self.assertIn("https://example.com/pull/30", post.call_args.args[2])
+
+    def test_issue_implementation_ignores_ineligible_pull_requests(self):
+        pull_requests = [
+            self.pull_request(41, cross_repository=True),
+            self.pull_request(42, branch="feat/issue-77"),
+            self.pull_request(43, body="## Summary\n\nWork\n\nCloses #70\n"),
+            self.pull_request(44, body="## Summary\n\nWork\n\nFixed #7\n"),
+            self.pull_request(45, branch="opencode/issue-7-summer"),
+        ]
+
+        def run(_command, **_kwargs):
+            return self.completed()
+
+        run_mock, _post = self.prepare(pull_requests, run)
+
+        commands = [call.args[0] for call in run_mock.call_args_list]
+        self.assertIn(["git", "switch", "-c", "feat/issue-7"], commands)
+
+    def test_issue_implementation_prefers_the_single_open_match(self):
+        pull_requests = [
+            self.pull_request(31, state="MERGED", branch="feat/issue-7"),
+            self.pull_request(32, branch="opencode/issue-7-999"),
+        ]
+
+        def run(_command, **_kwargs):
+            return self.completed()
+
+        run_mock, post = self.prepare(pull_requests, run)
+
+        commands = [call.args[0] for call in run_mock.call_args_list]
+        self.assertIn(
+            ["git", "switch", "-c", "opencode/issue-7-999", "FETCH_HEAD"],
+            commands,
+        )
+        post.assert_not_called()
+
+    def test_issue_implementation_reuses_the_branch_without_a_pr(self):
+        def run(command, **_kwargs):
+            if command[:2] == ["git", "ls-remote"]:
+                return self.completed(
+                    "abc123\trefs/heads/feat/issue-7\n"
+                )
+            return self.completed()
+
+        run_mock, _post = self.prepare([], run)
+
+        commands = [call.args[0] for call in run_mock.call_args_list]
+        self.assertIn(
+            ["git", "fetch", "origin", "refs/heads/feat/issue-7"],
+            commands,
+        )
+        self.assertIn(
+            ["git", "switch", "-c", "feat/issue-7", "FETCH_HEAD"],
+            commands,
         )
 
     def test_pr_implementation_checks_out_and_preflights_the_original_branch(self):
@@ -2619,6 +2858,294 @@ class PublishImplementationTests(unittest.TestCase):
             capture_output=True,
         )
         post.assert_not_called()
+
+    def test_issue_implementation_opens_a_pr_named_after_the_issue(self):
+        route_data = {
+            "mode": "implement",
+            "target": "issue",
+            "number": 7,
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = Path(directory) / "result.md"
+            result_path.write_text("Implemented the feature.", encoding="utf-8")
+            body_path = Path(directory) / "pr-body.md"
+
+            def run(command, **_kwargs):
+                if command == ["git", "branch", "--show-current"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "feat/issue-7", "stderr": ""},
+                    )()
+                if command[:3] == ["gh", "pr", "view"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 1, "stdout": "", "stderr": "not found"},
+                    )()
+                if command[:2] == ["git", "rev-list"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "1", "stderr": ""},
+                    )()
+                if command == ["git", "diff", "--cached", "--quiet"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "", "stderr": ""},
+                    )()
+                return type(
+                    "Result",
+                    (),
+                    {"returncode": 0, "stdout": "", "stderr": ""},
+                )()
+
+            def gh_call(args, **_kwargs):
+                if args[:2] == ["issue", "view"]:
+                    return type(
+                        "Result",
+                        (),
+                        {
+                            "stdout": json.dumps(
+                                {"title": "Переименовать кнопку Администрирование"}
+                            )
+                        },
+                    )()
+                if args[:2] == ["pr", "create"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"stdout": "https://example.com/pull/31"},
+                    )()
+                self.fail(f"Unexpected gh call: {args}")
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "GH_TOKEN": "publish-token",
+                        "RESULT_FILE": str(result_path),
+                        "PR_BODY_FILE": str(body_path),
+                    },
+                    clear=True,
+                ),
+                patch("opencode_github.read_event", return_value={}),
+                patch("opencode_github.subprocess.run", side_effect=run),
+                patch("opencode_github.gh", side_effect=gh_call) as gh_mock,
+                patch("opencode_github.post_body") as post,
+            ):
+                publish_implementation()
+
+            create = next(
+                call
+                for call in gh_mock.call_args_list
+                if call.args[0][:2] == ["pr", "create"]
+            )
+            create_args = create.args[0]
+            self.assertEqual(
+                create_args[create_args.index("--title") + 1],
+                "Переименовать кнопку Администрирование (#7)",
+            )
+            self.assertEqual(
+                create_args[create_args.index("--head") + 1],
+                "feat/issue-7",
+            )
+            self.assertEqual(
+                create_args[create_args.index("--base") + 1],
+                "main",
+            )
+
+            body = body_path.read_text(encoding="utf-8")
+            self.assertIn("Implemented the feature.", body)
+            self.assertIn("Refs #7", body)
+
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[:2], ("issue", 7))
+        self.assertIn(
+            "https://example.com/pull/31",
+            post.call_args.args[2],
+        )
+
+    def test_issue_implementation_reuses_the_pr_for_its_branch(self):
+        route_data = {
+            "mode": "implement",
+            "target": "issue",
+            "number": 7,
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = Path(directory) / "result.md"
+            result_path.write_text("Implemented the feature.", encoding="utf-8")
+
+            def run(command, **_kwargs):
+                if command == ["git", "branch", "--show-current"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "feat/issue-7", "stderr": ""},
+                    )()
+                if command[:3] == ["gh", "pr", "view"]:
+                    return type(
+                        "Result",
+                        (),
+                        {
+                            "returncode": 0,
+                            "stdout": json.dumps(
+                                {"url": "https://example.com/pull/31"}
+                            ),
+                            "stderr": "",
+                        },
+                    )()
+                if command[:2] == ["git", "rev-list"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "1", "stderr": ""},
+                    )()
+                if command == ["git", "diff", "--cached", "--quiet"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "", "stderr": ""},
+                    )()
+                return type(
+                    "Result",
+                    (),
+                    {"returncode": 0, "stdout": "", "stderr": ""},
+                )()
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "GH_TOKEN": "publish-token",
+                        "RESULT_FILE": str(result_path),
+                    },
+                    clear=True,
+                ),
+                patch("opencode_github.read_event", return_value={}),
+                patch("opencode_github.subprocess.run", side_effect=run),
+                patch("opencode_github.gh") as gh_mock,
+                patch("opencode_github.post_body") as post,
+            ):
+                publish_implementation()
+
+        gh_mock.assert_not_called()
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[:2], ("issue", 7))
+        self.assertIn(
+            "https://example.com/pull/31",
+            post.call_args.args[2],
+        )
+
+    def test_implement_spec_pr_keeps_closing_references(self):
+        route_data = {
+            "mode": "implement-spec",
+            "target": "issue",
+            "number": 7,
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = Path(directory) / "result.md"
+            result_path.write_text(
+                "Implemented the tickets.\n\n"
+                "<!-- opencode-close-on-merge: 12 -->\n",
+                encoding="utf-8",
+            )
+            context_path = Path(directory) / "context.md"
+            context_path.write_text(
+                "# OpenCode GitHub task\n\nSpec ticket: #12.\n",
+                encoding="utf-8",
+            )
+            body_path = Path(directory) / "pr-body.md"
+
+            def run(command, **_kwargs):
+                if command == ["git", "branch", "--show-current"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "feat/issue-7", "stderr": ""},
+                    )()
+                if command[:3] == ["gh", "pr", "view"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 1, "stdout": "", "stderr": "not found"},
+                    )()
+                if command[:2] == ["git", "rev-list"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "1", "stderr": ""},
+                    )()
+                if command == ["git", "diff", "--cached", "--quiet"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "", "stderr": ""},
+                    )()
+                return type(
+                    "Result",
+                    (),
+                    {"returncode": 0, "stdout": "", "stderr": ""},
+                )()
+
+            def gh_call(args, **_kwargs):
+                if args[:2] == ["issue", "view"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"stdout": json.dumps({"title": "Implement the spec"})},
+                    )()
+                if args[:2] == ["pr", "create"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"stdout": "https://example.com/pull/31"},
+                    )()
+                self.fail(f"Unexpected gh call: {args}")
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "GH_TOKEN": "publish-token",
+                        "RESULT_FILE": str(result_path),
+                        "CONTEXT_FILE": str(context_path),
+                        "PR_BODY_FILE": str(body_path),
+                    },
+                    clear=True,
+                ),
+                patch("opencode_github.read_event", return_value={}),
+                patch("opencode_github.subprocess.run", side_effect=run),
+                patch("opencode_github.gh", side_effect=gh_call) as gh_mock,
+                patch("opencode_github.post_body") as post,
+            ):
+                publish_implementation()
+
+            create = next(
+                call
+                for call in gh_mock.call_args_list
+                if call.args[0][:2] == ["pr", "create"]
+            )
+            create_args = create.args[0]
+            self.assertEqual(
+                create_args[create_args.index("--title") + 1],
+                "Implement the spec (#7)",
+            )
+
+            body = body_path.read_text(encoding="utf-8")
+            self.assertIn("Closes #7", body)
+            self.assertIn("Closes #12", body)
+            self.assertNotIn("opencode-close-on-merge", body)
+
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[:2], ("issue", 7))
 
 
 if __name__ == "__main__":
