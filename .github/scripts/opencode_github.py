@@ -773,11 +773,14 @@ def write_context() -> None:
             instructions = (
                 "Load implement and implement the current issue from the "
                 f"context below. {FOCUS_NOTE} Work on the prepared local "
-                "branch. You may use gh for read-only issue/spec and PR "
-                "context; the workflow token has read permissions. Commit "
-                "local changes, run relevant checks, and perform the requested "
-                "code review. The workflow publishes the branch and PR after "
-                "checks pass. Do not push, merge, or close issues."
+                "branch; it may already contain earlier implementation "
+                "commits for this issue, so continue on top of them instead "
+                "of redoing finished work. You may use gh for read-only "
+                "issue/spec and PR context; the workflow token has read "
+                "permissions. Commit local changes, run relevant checks, "
+                "and perform the requested code review. The workflow "
+                "publishes the branch and PR after checks pass. Do not "
+                "push, merge, or close issues."
             )
     elif (
         mode == "full"
@@ -1078,6 +1081,156 @@ def post_help() -> None:
     post_body(route["target"], int(route["number"]), message)
 
 
+def implementation_branch(number: int) -> str:
+    """Return the issue implementation branch name, feat/issue-<number>."""
+    return f"feat/issue-{number}"
+
+
+def is_implementation_branch(branch: str, number: int) -> bool:
+    """Accept the current and the legacy issue implementation branches."""
+    if branch == implementation_branch(number):
+        return True
+    return (
+        re.fullmatch(rf"opencode/issue-{number}-(?:\d+|local)", branch)
+        is not None
+    )
+
+
+def references_issue_number(body: str, number: int) -> bool:
+    """Detect the workflow's `Refs #N` or `Closes #N` body reference."""
+    return (
+        re.search(rf"(?m)^\s*(?:Refs|Closes)\s+#{number}(?!\d)", body)
+        is not None
+    )
+
+
+def issue_implementation_prs(number: int) -> list[dict[str, Any]]:
+    """Find same-repo PRs implementing the issue on an allowed branch."""
+    result = gh(
+        [
+            "pr",
+            "list",
+            "--state",
+            "all",
+            # The list is filtered locally; the limit only bounds the query.
+            "--limit",
+            "1000",
+            "--json",
+            "number,state,title,url,body,headRefName,isCrossRepository",
+        ]
+    )
+    pull_requests = json.loads(result.stdout)
+    if not isinstance(pull_requests, list):
+        raise RuntimeError("GitHub returned an invalid pull request list")
+    return [
+        pull_request
+        for pull_request in pull_requests
+        if isinstance(pull_request, dict)
+        and not pull_request.get("isCrossRepository")
+        and is_implementation_branch(
+            str(pull_request.get("headRefName") or ""), number
+        )
+        and references_issue_number(
+            str(pull_request.get("body") or ""), number
+        )
+    ]
+
+
+def format_pr_listing(pull_requests: list[dict[str, Any]]) -> str:
+    """Render matching pull requests as a Markdown bullet list."""
+    return "\n".join(
+        f"- {item['url']} (`{item['headRefName']}`)"
+        for item in pull_requests
+    )
+
+
+def ambiguous_pr_comment(pull_requests: list[dict[str, Any]]) -> str:
+    """Explain why several matching open PRs stop the implementation."""
+    return (
+        "OpenCode did not start implementation because several open pull "
+        f"requests already reference this issue:\n\n"
+        f"{format_pr_listing(pull_requests)}\n\n"
+        "Close the extra ones, then rerun the command; the remaining pull "
+        "request is reused."
+    )
+
+
+def closed_pr_comment(pull_requests: list[dict[str, Any]]) -> str:
+    """Explain why closed or merged matching PRs stop the implementation."""
+    return (
+        "OpenCode did not start implementation. All pull requests matching "
+        f"this issue are already closed or merged:\n\n"
+        f"{format_pr_listing(pull_requests)}\n\n"
+        "Reopen one of them to continue implementation on its branch; the "
+        "workflow does not create a replacement branch or pull request."
+    )
+
+
+def remote_branch_exists(branch: str, token: str) -> bool:
+    result = subprocess.run(
+        ["git", "ls-remote", "--heads", "origin", branch],
+        check=True,
+        text=True,
+        capture_output=True,
+        env=git_auth_env(token),
+    )
+    return bool(result.stdout.strip())
+
+
+def check_out_remote_branch(branch: str, token: str) -> None:
+    subprocess.run(
+        ["git", "fetch", "origin", f"refs/heads/{branch}"],
+        check=True,
+        env=git_auth_env(token),
+    )
+    subprocess.run(["git", "switch", "-c", branch, "FETCH_HEAD"], check=True)
+
+
+def prepare_issue_branch(number: int) -> None:
+    """Check out the branch to implement the issue on, or stop with a note."""
+    read_token = os.environ.get("GH_TOKEN")
+    if not read_token:
+        raise RuntimeError("Cannot prepare the issue implementation branch.")
+
+    matches = issue_implementation_prs(number)
+    open_matches = [
+        pull_request
+        for pull_request in matches
+        if pull_request.get("state") == "OPEN"
+    ]
+    if len(open_matches) > 1:
+        post_body(
+            "issue",
+            number,
+            ambiguous_pr_comment(open_matches),
+            token_env="OPENCODE_PUBLISH_TOKEN",
+        )
+        raise RuntimeError(
+            "Several open pull requests already reference this issue."
+        )
+    if open_matches:
+        check_out_remote_branch(
+            str(open_matches[0]["headRefName"]), read_token
+        )
+        return
+    if matches:
+        post_body(
+            "issue",
+            number,
+            closed_pr_comment(matches),
+            token_env="OPENCODE_PUBLISH_TOKEN",
+        )
+        raise RuntimeError(
+            "The pull requests matching this issue are closed or merged."
+        )
+
+    branch = implementation_branch(number)
+    if remote_branch_exists(branch, read_token):
+        check_out_remote_branch(branch, read_token)
+        return
+    subprocess.run(["git", "switch", "-c", branch], check=True)
+
+
 def prepare_branch() -> None:
     route = load_route()
     number = int(route["number"])
@@ -1141,9 +1294,7 @@ def prepare_branch() -> None:
             )
         return
 
-    run_id = os.environ.get("GITHUB_RUN_ID", "local")
-    branch = f"opencode/issue-{number}-{run_id}"
-    subprocess.run(["git", "switch", "-c", branch], check=True)
+    prepare_issue_branch(number)
 
 
 def git_auth_env(token: str) -> dict[str, str]:
@@ -1187,6 +1338,15 @@ def detect_changes() -> None:
         capture_output=True,
     ).stdout.strip()
     write_action_output("changed", "true" if dirty or ahead != "0" else "false")
+
+
+def implementation_pr_title(number: int) -> str:
+    """Name a new implementation PR after the issue: `<title> (#N)`."""
+    result = gh(["issue", "view", str(number), "--json", "title"])
+    title = str(json.loads(result.stdout).get("title") or "").strip()
+    if not title:
+        raise RuntimeError(f"Issue #{number} has no title to name a pull request")
+    return f"{title} (#{number})"
 
 
 def publish_implementation() -> None:
@@ -1293,7 +1453,7 @@ def publish_implementation() -> None:
                     )
         body_path = Path(os.environ.get("PR_BODY_FILE", "/tmp/opencode-pr-body.md"))
         body_path.write_text(body, encoding="utf-8")
-        title = f"OpenCode: {branch.rsplit('/', 1)[-1]}"
+        title = implementation_pr_title(number)
         result = gh(
             [
                 "pr",

@@ -32,7 +32,7 @@ Use `/opencode` or `/oc` at the start of a comment:
 | --- | --- |
 | `/oc ask <request>` | Read-only response; may inspect Git history and this repository's issues and PRs |
 | `/oc triage [request]` | Classify the current issue and immediately apply the category/state labels |
-| `/oc implement [request]` | On an issue, implement on a new branch and open a PR; on an owner-authored PR, implement directly on its source branch |
+| `/oc implement [request]` | On an issue, implement on the prepared `feat/issue-<N>` branch and open or reuse a PR; on an owner-authored PR, implement directly on its source branch |
 | `/oc implement-spec [request]` | Implement the referenced spec/tickets and add closing references to the PR |
 | `/oc review [request]` | Read-only two-axis review: the current PR diff against its target branch, or a fixed point named in the request |
 | `/oc full <request>` | Full owner-authorized mode; on a PR, uses the request with PR and diff context |
@@ -115,6 +115,41 @@ The workflow never closes or assigns issues during triage.
 
 For `implement-spec`, tickets are referenced with `Closes #...` in the PR body
 and close when the PR is merged, following `git-workflow.md`.
+
+## Issue implementation branches and pull requests
+
+Issue-targeted `/oc implement` and `/oc implement-spec` run on the branch
+`feat/issue-<N>`, where `<N>` is the issue number; no slug and no Actions run
+id are added. A new pull request is titled after the source issue — its title
+plus ` (#N)`, for example `Переименовать кнопку Администрирование (#25)` —
+and keeps the existing body reference to the issue: `Refs #N` for `implement`,
+`Closes #N` for `implement-spec` (together with the agent's ticket
+references). The title of an already-open pull request is never changed
+automatically, even when the issue is renamed later.
+
+Before preparing the branch, the workflow searches this repository's pull
+requests for ones referencing the issue through `Refs #N` or `Closes #N` in
+the body and using an allowed implementation branch: the current
+`feat/issue-<N>` or the legacy `opencode/issue-<N>-<run_id>`, where the
+suffix is the Actions run id or `local` from a manual run. Fork pull
+requests and pull requests on other branch names are never matched. The
+search lists up to 1000 pull requests and filters locally.
+
+- Exactly one open match: its branch is checked out and its pull request is
+  reused; work continues without creating a duplicate and the title stays as
+  is.
+- Several open matches: the run stops before the agent starts and posts the
+  links to every match on the issue; nothing is picked automatically.
+- Only closed or merged matches: the run stops with an explanation and the
+  pull request links; no replacement branch or pull request is created.
+- No matching pull request, but `feat/issue-<N>` already exists: the branch
+  is reused and a pull request is created for it.
+- No match and no branch: `feat/issue-<N>` is created from the default branch,
+  then the pull request is opened.
+
+The legacy pull request #26 for issue #25 (branch
+`opencode/issue-25-50286859483`) is left without renaming; a repeated
+issue-targeted run finds and reuses it by the legacy rule.
 
 ## Read-only shell access for `ask`
 
@@ -217,8 +252,9 @@ The agents have different authority:
   read-only `gh` queries, including `actions: read` for budget enforcement.
   The workflow adapter uses `OPENCODE_PUBLISH_TOKEN`
   for branch preflight, publication, and completion comments. Issue mode
-  publishes a new branch and PR; PR mode pushes commits to the original PR
-  branch after checks pass. `implement-spec` receives no GitHub credential and
+  publishes the prepared branch and opens or reuses the matching issue PR; PR
+  mode pushes commits to the original PR branch after checks pass.
+  `implement-spec` receives no GitHub credential and
   remains issue-only.
 - `full` works independently. It receives both `GITHUB_TOKEN` for its
   owner-authorized GitHub operations and `actions: read` budget checks, and
