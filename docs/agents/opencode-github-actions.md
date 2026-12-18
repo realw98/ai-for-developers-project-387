@@ -127,11 +127,13 @@ and keeps the existing body reference to the issue: `Refs #N` for `implement`,
 references). The title of an already-open pull request is never changed
 automatically, even when the issue is renamed later.
 
-Before preparing the branch, the workflow searches all pull requests in this
-repository for ones referencing the issue through `Refs #N` or `Closes #N`
-in the body and using an allowed implementation branch: the current
-`feat/issue-<N>` or the legacy `opencode/issue-<N>-<run_id>`. Fork pull
-requests and pull requests on other branch names are never matched.
+Before preparing the branch, the workflow searches this repository's pull
+requests for ones referencing the issue through `Refs #N` or `Closes #N` in
+the body and using an allowed implementation branch: the current
+`feat/issue-<N>` or the legacy `opencode/issue-<N>-<run_id>`, where the
+suffix is the Actions run id or `local` from a manual run. Fork pull
+requests and pull requests on other branch names are never matched. The
+search lists up to 1000 pull requests and filters locally.
 
 - Exactly one open match: its branch is checked out and its pull request is
   reused; work continues without creating a duplicate and the title stays as

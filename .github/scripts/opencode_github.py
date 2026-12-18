@@ -1136,15 +1136,20 @@ def issue_implementation_prs(number: int) -> list[dict[str, Any]]:
     ]
 
 
-def ambiguous_pr_comment(pull_requests: list[dict[str, Any]]) -> str:
-    """Explain why several matching open PRs stop the implementation."""
-    listing = "\n".join(
+def format_pr_listing(pull_requests: list[dict[str, Any]]) -> str:
+    """Render matching pull requests as a Markdown bullet list."""
+    return "\n".join(
         f"- {item['url']} (`{item['headRefName']}`)"
         for item in pull_requests
     )
+
+
+def ambiguous_pr_comment(pull_requests: list[dict[str, Any]]) -> str:
+    """Explain why several matching open PRs stop the implementation."""
     return (
         "OpenCode did not start implementation because several open pull "
-        f"requests already reference this issue:\n\n{listing}\n\n"
+        f"requests already reference this issue:\n\n"
+        f"{format_pr_listing(pull_requests)}\n\n"
         "Close the extra ones, then rerun the command; the remaining pull "
         "request is reused."
     )
@@ -1152,13 +1157,10 @@ def ambiguous_pr_comment(pull_requests: list[dict[str, Any]]) -> str:
 
 def closed_pr_comment(pull_requests: list[dict[str, Any]]) -> str:
     """Explain why closed or merged matching PRs stop the implementation."""
-    listing = "\n".join(
-        f"- {item['url']} (`{item['headRefName']}`)"
-        for item in pull_requests
-    )
     return (
         "OpenCode did not start implementation. All pull requests matching "
-        f"this issue are already closed or merged:\n\n{listing}\n\n"
+        f"this issue are already closed or merged:\n\n"
+        f"{format_pr_listing(pull_requests)}\n\n"
         "Reopen one of them to continue implementation on its branch; the "
         "workflow does not create a replacement branch or pull request."
     )
