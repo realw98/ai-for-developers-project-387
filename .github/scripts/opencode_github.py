@@ -1097,7 +1097,7 @@ def is_implementation_branch(branch: str, number: int) -> bool:
 
 
 def references_issue_number(body: str, number: int) -> bool:
-    """Detect the workflow's `Refs #N` or `Closes #N` body reference."""
+    """Detect `Closes #N` and the legacy `Refs #N` body reference."""
     return (
         re.search(rf"(?m)^\s*(?:Refs|Closes)\s+#{number}(?!\d)", body)
         is not None
@@ -1418,11 +1418,7 @@ def publish_implementation() -> None:
     if existing.returncode == 0:
         pr_url = json.loads(existing.stdout)["url"]
     else:
-        issue_reference = (
-            f"Closes #{number}"
-            if route["mode"] == "implement-spec"
-            else f"Refs #{number}"
-        )
+        issue_reference = f"Closes #{number}"
         body = f"## Summary\n\n{clean_result}\n\n{issue_reference}\n"
         if route["mode"] == "implement-spec":
             marker = re.search(

@@ -122,14 +122,15 @@ Issue-targeted `/oc implement` and `/oc implement-spec` run on the branch
 `feat/issue-<N>`, where `<N>` is the issue number; no slug and no Actions run
 id are added. A new pull request is titled after the source issue — its title
 plus ` (#N)`, for example `Переименовать кнопку Администрирование (#25)` —
-and keeps the existing body reference to the issue: `Refs #N` for `implement`,
-`Closes #N` for `implement-spec` (together with the agent's ticket
-references). The title of an already-open pull request is never changed
-automatically, even when the issue is renamed later.
+and references the issue in the body with `Closes #N`, so the issue closes
+when the pull request is merged. For `implement-spec`, the agent's ticket
+references are added the same way. The title of an already-open pull request
+is never changed automatically, even when the issue is renamed later.
 
 Before preparing the branch, the workflow searches this repository's pull
-requests for ones referencing the issue through `Refs #N` or `Closes #N` in
-the body and using an allowed implementation branch: the current
+requests for ones referencing the issue through `Closes #N` in the body — or
+the legacy `Refs #N` form that older pull requests still carry — and using an
+allowed implementation branch: the current
 `feat/issue-<N>` or the legacy `opencode/issue-<N>-<run_id>`, where the
 suffix is the Actions run id or `local` from a manual run. Fork pull
 requests and pull requests on other branch names are never matched. The

@@ -2368,7 +2368,7 @@ class PrepareBranchTests(unittest.TestCase):
         number,
         state="OPEN",
         branch="feat/issue-7",
-        body="## Summary\n\nWork\n\nRefs #7\n",
+        body="## Summary\n\nWork\n\nCloses #7\n",
         cross_repository=False,
     ):
         return {
@@ -2457,6 +2457,7 @@ class PrepareBranchTests(unittest.TestCase):
                 self.pull_request(
                     26,
                     branch="opencode/issue-7-50286859483",
+                    body="## Summary\n\nWork\n\nRefs #7\n",
                 )
             ],
             run,
@@ -2924,7 +2925,8 @@ class PublishImplementationTests(unittest.TestCase):
 
             body = body_path.read_text(encoding="utf-8")
             self.assertIn("Implemented the feature.", body)
-            self.assertIn("Refs #7", body)
+            self.assertIn("Closes #7", body)
+            self.assertNotIn("Refs #7", body)
 
         post.assert_called_once()
         self.assertEqual(post.call_args.args[:2], ("issue", 7))
