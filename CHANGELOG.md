@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.10.0...v0.11.0) (2026-12-18)
+
+
+### Features
+
+* cap PR OpenCode action attempts ([#22](https://github.com/realw98/ai-for-developers-project-387/issues/22)) ([#23](https://github.com/realw98/ai-for-developers-project-387/issues/23)) ([abd9e2b](https://github.com/realw98/ai-for-developers-project-387/commit/abd9e2ba4a220dc359919dda51f810850a0d9f21))
+
 ## [0.10.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.9.1...v0.10.0) (2026-12-18)
 
 
