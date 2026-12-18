@@ -1,9 +1,11 @@
 name: OpenCode
 
 on:
-  # route_event accepts only repository-owner comments before privileged jobs run.
+  # route_event checks comment authorship and PR authorship before write jobs.
   # jactionlint ignore=dangerous-triggers
   issue_comment:
+    types: [created]
+  pull_request_review_comment:
     types: [created]
   issues:
     types: [opened, reopened]
@@ -11,7 +13,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: opencode-${{ github.event.issue.number || github.run_id }}
+  group: opencode-${{ github.event.issue.number || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -27,6 +29,7 @@ jobs:
       - name: Check out workflow scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Route the event
@@ -46,6 +49,7 @@ jobs:
       - name: Check out workflow scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Reply with command guidance
@@ -67,6 +71,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           # Full history reachable from this checkout; the agent cannot fetch.
           fetch-depth: 0
           persist-credentials: false
@@ -115,6 +120,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Set up OpenCode
@@ -165,6 +171,7 @@ jobs:
       - name: Check out review target
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -201,25 +208,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
-      contents: write
-      issues: write
-      pull-requests: write
+      contents: read
+      issues: read
+      pull-requests: read
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Create an isolated working branch
-        env:
-          ROUTE_DATA: ${{ needs.route.outputs.data }}
-        run: python3 .github/scripts/opencode_github.py prepare-branch
+      - name: Snapshot trusted OpenCode controller
+        run: |
+          cp .github/scripts/opencode_github.py "$RUNNER_TEMP/opencode_github.py"
+          cp .github/opencode-ci.json "$RUNNER_TEMP/opencode-ci.json"
+
+      - name: Set up OpenCode
+        uses: ./.github/actions/setup-opencode
 
       - name: Check publication token
         uses: ./.github/actions/check-opencode-publish-token
         with:
           token: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
+
+      - name: Prepare implementation branch
+        id: prepare-branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_PUBLISH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 "$RUNNER_TEMP/opencode_github.py" prepare-branch
 
       - name: Install project toolchain
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
@@ -229,31 +248,30 @@ jobs:
       - name: Install project dependencies
         run: make install-frontend install-backend install-spec
 
-      - name: Set up OpenCode
-        uses: ./.github/actions/setup-opencode
-
       - name: Build task context
         env:
           GH_TOKEN: ${{ github.token }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
-        run: python3 .github/scripts/opencode_github.py context
+        run: python3 "$RUNNER_TEMP/opencode_github.py" context
 
-      - name: Implement on the isolated branch
+      - name: Run implementation agent
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
+          OPENCODE_CONFIG: ${{ runner.temp }}/opencode-ci.json
+          OPENCODE_DISABLE_PROJECT_CONFIG: "1"
           OPENCODE_CONFIG_CONTENT: '{"mcp":{"servers":{"render":{"disabled":true}}}}'
+          GH_TOKEN: ${{ needs.route.outputs.mode == 'implement' && github.token || '' }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
           RESULT_FILE: ${{ runner.temp }}/opencode-result.md
-        run: python3 .github/scripts/opencode_github.py run
+        run: python3 "$RUNNER_TEMP/opencode_github.py" run
 
       - name: Detect code changes
         id: changes
         env:
           ROUTE_DATA: ${{ needs.route.outputs.data }}
-        run: python3 .github/scripts/opencode_github.py detect-changes
+        run: python3 "$RUNNER_TEMP/opencode_github.py" detect-changes
 
       - name: Run project quality gates
         if: ${{ steps.changes.outputs.changed == 'true' }}
@@ -262,11 +280,17 @@ jobs:
       - name: Publish branch and PR
         env:
           GH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
-          GITHUB_TOKEN: ${{ github.token }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
           RESULT_FILE: ${{ runner.temp }}/opencode-result.md
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
-        run: python3 .github/scripts/opencode_github.py publish
+        run: python3 "$RUNNER_TEMP/opencode_github.py" publish
+
+      - name: Explain unavailable PR branch
+        if: ${{ failure() && steps.prepare-branch.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 "$RUNNER_TEMP/opencode_github.py" branch-unavailable
 
   full:
     needs: route
@@ -281,13 +305,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Create an isolated working branch
-        env:
-          ROUTE_DATA: ${{ needs.route.outputs.data }}
-        run: python3 .github/scripts/opencode_github.py prepare-branch
 
       - name: Check publication token
         uses: ./.github/actions/check-opencode-publish-token

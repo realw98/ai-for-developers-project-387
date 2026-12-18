@@ -1,8 +1,10 @@
 # OpenCode in GitHub Actions
 
-The `opencode.yml` workflow handles owner-issued commands in top-level issue and
-pull request conversation comments. Inline review comments are not command
-triggers. Only comments authored by the repository owner are accepted.
+The `opencode.yml` workflow handles owner-issued commands in top-level issue
+and pull request conversation comments, and in inline PR review comments.
+Only comments authored by the repository owner are accepted. `/oc full` and
+`/oc implement` are additionally limited to PRs authored by the repository
+owner.
 
 ## Setup
 
@@ -17,9 +19,10 @@ for CI.
 
 Add a fine-grained PAT as the repository Actions secret
 `OPENCODE_PUBLISH_TOKEN`. Restrict it to this repository and grant `Contents:
-write` and `Pull requests: write` for branch pushes and PR creation. Do not
-grant `Workflows: write`; changes to `.github/workflows/` need a maintainer to
-publish them. Set an expiration date and rotate the token before it expires.
+write`, `Issues: write`, and `Pull requests: write` for branch pushes, PR
+creation, and completion comments. Do not grant `Workflows: write`; changes to
+`.github/workflows/` need a maintainer to publish them. Set an expiration date
+and rotate the token before it expires.
 
 ## Commands
 
@@ -29,25 +32,32 @@ Use `/opencode` or `/oc` at the start of a comment:
 | --- | --- |
 | `/oc ask <request>` | Read-only response; may inspect Git history and this repository's issues and PRs |
 | `/oc triage [request]` | Classify the current issue and immediately apply the category/state labels |
-| `/oc implement [request]` | Implement the current issue on a new branch and open a PR |
+| `/oc implement [request]` | On an issue, implement on a new branch and open a PR; on an owner-authored PR, implement directly on its source branch |
 | `/oc implement-spec [request]` | Implement the referenced spec/tickets and add closing references to the PR |
 | `/oc review [request]` | Read-only two-axis review: the current PR diff against its target branch, or a fixed point named in the request |
-| `/oc full <request>` | Full owner-authorized mode |
+| `/oc full <request>` | Full owner-authorized mode; on a PR, uses the request with PR and diff context |
 
 Any installed repository skill can be named in the request. The selected mode
 still controls its permissions. `triage`, `implement`, and `implement-spec`
 run without a request and use the current issue context; `review` uses the
-current PR context. Extra text adds focus or preferences, it never replaces
-that context, and for a PR review it never changes the comparison point with
-the target branch. Triage is issue-only; a PR comment receives a short
-explanation instead. The exception is `/oc review` on a plain issue: without a
-request there is no PR diff to compare, so it receives usage guidance instead;
-with a request, the request names the fixed point and diff target to review
-against. A bare `/oc`, `/oc ask`, or `/oc full` without a request also receives
-usage guidance. The `implement` and `implement-spec` modes are intentionally
-disabled from PR comments; PR branches are untrusted input and the model key is
-available to the agent process. Use an issue comment for implementation.
-Without a mode keyword, the read-only `ask` agent is used.
+current PR context. For `implement`, an issue request uses the workflow-prepared
+issue branch; a PR request uses the original PR source branch and is not
+started if the workflow cannot verify write access. For PR comments, `/oc full`
+uses the request as the task and PR title, body, and diff as context. An inline
+review comment additionally focuses the request on its file, line or range,
+side, and diff hunk. `/oc full` chooses its own non-default branch; the workflow does not
+pre-create one. Extra text adds focus or preferences; it does not replace the
+issue/PR context. Triage is issue-only; a PR comment receives a short
+explanation instead. `/oc implement-spec` remains issue-only. The exception is
+`/oc review` on a plain issue: without a request there is no PR diff to compare,
+so it receives usage guidance instead; with a request, the request names the
+fixed point and diff target to review against. A bare `/oc`, `/oc ask`, or
+`/oc full` without a request also receives usage guidance. Without a mode
+keyword, the read-only `ask` agent is used.
+
+Inline review comments trigger only `/oc full` and `/oc implement`; other modes
+are ignored there. Reviews submitted as a single review body are not command
+triggers.
 
 Manual `/oc triage` applies one category label and one state label immediately,
 replacing existing triage labels while preserving unrelated labels. It posts
@@ -124,6 +134,15 @@ In the prepared issue/PR context, the workflow keeps the last 50 conversation
 comments instead of 30. Pagination and total context size control are out of
 scope.
 
+The `implement` agent can run read-only `gh` queries for issue/spec and PR
+research in both issue and PR mode. Its job token is limited to `contents`,
+`issues`, and `pull requests` read access. The publication token is used by
+trusted workflow steps for the PR-branch write preflight and later publication;
+it is never passed to the agent. For PR implementation, the workflow snapshots
+its controller and OpenCode config from the trusted default branch before
+checking out the PR source branch, then uses those snapshots for context,
+agent execution, and publication.
+
 ## Authorization and publication
 
 `GITHUB_TOKEN` is the repository-scoped token provided by GitHub Actions.
@@ -132,8 +151,8 @@ authentication; when both are set, `gh` uses `GH_TOKEN` first, and when only
 `GITHUB_TOKEN` is set, `gh` uses that token instead. The ask agent relies on
 the second form. Workflow
 adapters use `GITHUB_TOKEN` for their limited comments and label changes.
-`OPENCODE_PUBLISH_TOKEN` is used for branch pushes and PR creation so those
-events can start other workflows automatically.
+`OPENCODE_PUBLISH_TOKEN` is used for branch pushes, PR creation, and publication
+comments so those events can start other workflows automatically.
 
 The agents have different authority:
 
@@ -144,10 +163,12 @@ The agents have different authority:
   Workflow steps still post its comment. Its read-only behaviour is a
   best-effort command allowlist, not a token restriction; see
   "Read-only shell access for `ask`".
-- `implement` and `implement-spec` do not receive GitHub credentials. After
-  local checks, the workflow adapter pushes the branch and creates the PR with
-  `OPENCODE_PUBLISH_TOKEN`; it posts the completion comment with
-  `GITHUB_TOKEN`.
+- `implement` receives a read-scoped `GITHUB_TOKEN` through `GH_TOKEN` for
+  read-only `gh` queries. The workflow adapter uses `OPENCODE_PUBLISH_TOKEN`
+  for branch preflight, publication, and completion comments. Issue mode
+  publishes a new branch and PR; PR mode pushes commits to the original PR
+  branch after checks pass. `implement-spec` receives no GitHub credential and
+  remains issue-only.
 - `full` works independently. It receives both `GITHUB_TOKEN` for its
   owner-authorized GitHub operations and `OPENCODE_PUBLISH_TOKEN` for publishing.
   It commits, pushes, creates the PR, and posts its completion comment itself;
@@ -175,6 +196,6 @@ process. Issue text is untrusted input; malicious instructions could attempt to
 expose either key. The owner-only trigger and prompt instructions reduce but do
 not eliminate this risk.
 
-The workflow cannot push changes to a PR branch in a fork. Implementation
-modes are blocked on PR comments; if that policy changes, a fork PR must be
-handled without writing to the fork.
+The workflow cannot push changes to a PR branch unless the publication token
+can write to its source repository. PR implementation checks write access before
+starting the agent and posts an explanation when it cannot prepare the branch.
