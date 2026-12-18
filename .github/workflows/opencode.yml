@@ -111,7 +111,6 @@ jobs:
     permissions:
       contents: read
       issues: write
-      pull-requests: write
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -128,7 +127,8 @@ jobs:
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
         run: python3 .github/scripts/opencode_github.py context
 
-      - name: Classify issue or explicitly requested PR
+      - name: Classify issue
+        id: classify
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
@@ -138,33 +138,19 @@ jobs:
           RESULT_FILE: ${{ runner.temp }}/opencode-result.md
         run: python3 .github/scripts/opencode_github.py run
 
-      - name: Apply automatic triage or post recommendation
+      - name: Report manual triage failure
+        if: ${{ failure() && steps.classify.outcome != 'success' && needs.route.outputs.mode == 'triage' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 .github/scripts/opencode_github.py triage-failure
+
+      - name: Apply triage labels and post optional comment
         env:
           GH_TOKEN: ${{ github.token }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
           RESULT_FILE: ${{ runner.temp }}/opencode-result.md
         run: python3 .github/scripts/opencode_github.py triage
-
-  triage-confirm:
-    needs: route
-    if: ${{ needs.route.outputs.mode == 'triage-apply' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-    steps:
-      - name: Check out workflow scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Apply confirmed triage labels
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ROUTE_DATA: ${{ needs.route.outputs.data }}
-        run: python3 .github/scripts/opencode_github.py triage-apply
 
   review:
     needs: route

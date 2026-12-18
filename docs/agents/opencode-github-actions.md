@@ -28,26 +28,31 @@ Use `/opencode` or `/oc` at the start of a comment:
 | Form | Behaviour |
 | --- | --- |
 | `/oc ask <request>` | Read-only response; may inspect Git history and this repository's issues and PRs |
-| `/oc triage [request]` | Recommend category/state for the current issue or PR; await an explicit confirmation |
-| `/oc triage apply bug needs-info` | Apply the named, allowlisted triage labels |
+| `/oc triage [request]` | Classify the current issue and immediately apply the category/state labels |
 | `/oc implement [request]` | Implement the current issue on a new branch and open a PR |
 | `/oc implement-spec [request]` | Implement the referenced spec/tickets and add closing references to the PR |
 | `/oc review [request]` | Read-only two-axis review: the current PR diff against its target branch, or a fixed point named in the request |
 | `/oc full <request>` | Full owner-authorized mode |
 
 Any installed repository skill can be named in the request. The selected mode
-still controls its permissions. `triage`, `implement`, `implement-spec`, and
-`review` run without a request and use the current issue or PR context: extra
-text adds focus or preferences, it never replaces that context, and for a PR
-review it never changes the comparison point with the target branch. The
-exception is `/oc review` on a plain issue: without a request there is no PR
-diff to compare, so it receives usage guidance instead; with a request, the
-request names the fixed point and diff target to review against. A bare `/oc`,
-`/oc ask`, or `/oc full` without a request also receives usage guidance. The
-`implement` and `implement-spec` modes are intentionally disabled from PR
-comments; PR branches are untrusted input and the model key is available to the
-agent process. Use an issue comment for implementation. Without a mode keyword,
-the read-only `ask` agent is used.
+still controls its permissions. `triage`, `implement`, and `implement-spec`
+run without a request and use the current issue context; `review` uses the
+current PR context. Extra text adds focus or preferences, it never replaces
+that context, and for a PR review it never changes the comparison point with
+the target branch. Triage is issue-only; a PR comment receives a short
+explanation instead. The exception is `/oc review` on a plain issue: without a
+request there is no PR diff to compare, so it receives usage guidance instead;
+with a request, the request names the fixed point and diff target to review
+against. A bare `/oc`, `/oc ask`, or `/oc full` without a request also receives
+usage guidance. The `implement` and `implement-spec` modes are intentionally
+disabled from PR comments; PR branches are untrusted input and the model key is
+available to the agent process. Use an issue comment for implementation.
+Without a mode keyword, the read-only `ask` agent is used.
+
+Manual `/oc triage` applies one category label and one state label immediately,
+replacing existing triage labels while preserving unrelated labels. It posts
+an optional triage comment only when the agent returns one. The former
+`/oc triage apply` confirmation step is no longer used.
 
 Automatic triage runs on newly opened and reopened issues. It applies one
 category label and one state label, preserves unrelated labels, and posts
