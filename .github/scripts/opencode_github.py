@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,16 @@ FOCUS_NOTE = (
 # Conversation comments kept in the prepared agent context. Pagination and
 # total size control are out of scope.
 COMMENT_CONTEXT_LIMIT = 50
+PR_AGENT_BUDGET = 5
+PR_BUDGET_RUN_NAME_PREFIX = "oc-budget-v1:pr:"
+PR_BUDGET_WORKFLOW = "opencode.yml"
+BUDGET_CHECK_ERRORS = (
+    OSError,
+    RuntimeError,
+    TypeError,
+    subprocess.CalledProcessError,
+    ValueError,
+)
 
 
 def parse_command(body: str) -> dict[str, Any] | None:
@@ -47,7 +58,7 @@ def parse_command(body: str) -> dict[str, Any] | None:
     if not lines:
         return None
 
-    match = re.fullmatch(r"/(?:opencode|oc)(?:[ \t]+(.*))?", lines[0].strip())
+    match = re.fullmatch(r"/(?:opencode|oc)(?:[ \t]+(.*))?", lines[0])
     if match is None:
         return None
 
@@ -229,7 +240,7 @@ def gh(
 ) -> subprocess.CompletedProcess[str]:
     repo = os.environ.get("GITHUB_REPOSITORY")
     command = ["gh", *args]
-    if repo and "--repo" not in args and "-R" not in args:
+    if repo and args[:1] != ["api"] and "--repo" not in args and "-R" not in args:
         command.extend(["--repo", repo])
     env = None
     if token_env:
@@ -253,6 +264,270 @@ def load_route() -> dict[str, Any]:
         return json.loads(raw)
     except json.JSONDecodeError as error:
         raise RuntimeError("ROUTE_DATA is not valid JSON") from error
+
+
+def pr_budget_target(
+    event_name: str,
+    event: dict[str, Any],
+    repository_owner: str,
+) -> tuple[int, int] | None:
+    if event_name == "issue_comment":
+        issue = event.get("issue") or {}
+        if "pull_request" not in issue:
+            return None
+        number = issue.get("number")
+    elif event_name == "pull_request_review_comment":
+        number = (event.get("pull_request") or {}).get("number")
+    else:
+        return None
+
+    comment = event.get("comment") or {}
+    actor = comment.get("user") or {}
+    login = str(actor.get("login", ""))
+    if (
+        not isinstance(number, int)
+        or isinstance(number, bool)
+        or number < 1
+        or str(actor.get("type", "")) == "Bot"
+        or login.casefold().endswith("[bot]")
+        or login.casefold() != repository_owner.casefold()
+    ):
+        return None
+
+    body = str(comment.get("body", ""))
+    if not body.startswith(("/oc", "/opencode")):
+        return None
+
+    comment_id = comment.get("id")
+    if (
+        not isinstance(comment_id, int)
+        or isinstance(comment_id, bool)
+        or comment_id < 1
+    ):
+        return None
+    return number, comment_id
+
+
+def action_workflow_runs() -> list[dict[str, Any]]:
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if not repository:
+        raise RuntimeError("GITHUB_REPOSITORY is empty")
+    response = gh(
+        [
+            "api",
+            "--paginate",
+            "--slurp",
+            f"repos/{repository}/actions/workflows/{PR_BUDGET_WORKFLOW}/runs?per_page=100",
+        ]
+    )
+    pages = json.loads(response.stdout)
+    if not isinstance(pages, list) or not pages:
+        raise RuntimeError("GitHub Actions returned no workflow-run pages")
+    if any(not isinstance(page, dict) for page in pages):
+        raise RuntimeError("GitHub Actions returned an invalid workflow-run page")
+
+    runs = [
+        run
+        for page in pages
+        for run in page.get("workflow_runs", [])
+        if isinstance(run, dict)
+    ]
+    total_count = pages[0].get("total_count")
+    if not isinstance(total_count, int) or total_count != len(runs):
+        raise RuntimeError("GitHub Actions returned incomplete workflow history")
+    return runs
+
+
+def last_allowed_action_attempt(
+    matching_runs: list[dict[str, Any]],
+) -> tuple[str, str]:
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    attempts: list[tuple[datetime, int, int]] = []
+    for run in matching_runs:
+        run_id = run.get("id")
+        run_attempts = int(run["run_attempt"])
+        if not isinstance(run_id, int) or isinstance(run_id, bool):
+            raise TypeError("Actions history has an invalid run id")
+
+        for attempt_number in range(1, min(run_attempts, PR_AGENT_BUDGET) + 1):
+            if attempt_number == run_attempts and run.get("run_started_at"):
+                details = run
+            else:
+                response = gh(
+                    [
+                        "api",
+                        f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt_number}",
+                    ]
+                )
+                details = json.loads(response.stdout)
+                if (
+                    not isinstance(details, dict)
+                    or details.get("id") != run_id
+                    or details.get("run_attempt") != attempt_number
+                ):
+                    raise RuntimeError("Actions returned invalid run-attempt details")
+            started_at = details.get("run_started_at")
+            if not isinstance(started_at, str) or not started_at:
+                raise RuntimeError("Actions run attempt has no start time")
+            try:
+                timestamp = datetime.fromisoformat(started_at)
+            except ValueError as error:
+                raise RuntimeError(
+                    "Actions run attempt has an invalid start time"
+                ) from error
+            attempts.append((timestamp, run_id, attempt_number))
+
+    attempts.sort()
+    if len(attempts) < PR_AGENT_BUDGET:
+        raise RuntimeError("The fifth PR budget attempt is missing from history")
+    _, run_id, attempt_number = attempts[PR_AGENT_BUDGET - 1]
+    return str(run_id), str(attempt_number)
+
+
+def check_pr_budget() -> None:
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    event = read_event()
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    repository_owner = repository.split("/", maxsplit=1)[0]
+    target = pr_budget_target(event_name, event, repository_owner)
+    if target is None:
+        write_action_output("allowed", "true")
+        write_action_output("reason", "")
+        write_action_output("attempts", "0")
+        write_action_output("last_allowed_run_id", "")
+        write_action_output("last_allowed_attempt", "")
+        return
+
+    number, comment_id = target
+    current_run_id = os.environ.get("GITHUB_RUN_ID", "")
+    try:
+        current_run_attempt = int(os.environ.get("GITHUB_RUN_ATTEMPT", ""))
+        if not current_run_id or current_run_attempt < 1:
+            raise RuntimeError("Current GitHub Actions run identity is missing")
+
+        marker = f"{PR_BUDGET_RUN_NAME_PREFIX}{number}:comment:"
+        matching_runs = [
+            run
+            for run in action_workflow_runs()
+            if run.get("event") in {"issue_comment", "pull_request_review_comment"}
+            and str(run.get("display_title", "")).startswith(marker)
+        ]
+        current_run = next(
+            (
+                run
+                for run in matching_runs
+                if str(run.get("id", "")) == current_run_id
+                and run.get("display_title") == f"{marker}{comment_id}"
+            ),
+            None,
+        )
+        if current_run is None or current_run.get("run_attempt") != current_run_attempt:
+            raise RuntimeError("Current run attempt is missing from Actions history")
+
+        attempt_count = 0
+        for run in matching_runs:
+            run_id = run.get("id")
+            run_attempts = run.get("run_attempt")
+            if (
+                not isinstance(run_id, int)
+                or isinstance(run_id, bool)
+                or not isinstance(run_attempts, int)
+                or isinstance(run_attempts, bool)
+                or run_attempts < 1
+            ):
+                raise RuntimeError("Actions history has an invalid run_attempt")
+            attempt_count += run_attempts
+    except BUDGET_CHECK_ERRORS:
+        write_action_output("allowed", "false")
+        write_action_output("reason", "budget_check_failed")
+        write_action_output("attempts", "")
+        write_action_output("last_allowed_run_id", "")
+        write_action_output("last_allowed_attempt", "")
+        return
+
+    allowed = attempt_count <= PR_AGENT_BUDGET
+    if allowed:
+        last_run_id = current_run_id
+        last_attempt = str(current_run_attempt)
+    else:
+        try:
+            last_run_id, last_attempt = last_allowed_action_attempt(matching_runs)
+        except BUDGET_CHECK_ERRORS:
+            write_action_output("allowed", "false")
+            write_action_output("reason", "budget_check_failed")
+            write_action_output("attempts", str(attempt_count))
+            write_action_output("last_allowed_run_id", "")
+            write_action_output("last_allowed_attempt", "")
+            return
+
+    write_action_output("allowed", "true" if allowed else "false")
+    write_action_output("reason", "" if allowed else "limit_exhausted")
+    write_action_output("attempts", str(attempt_count))
+    write_action_output("last_allowed_run_id", last_run_id)
+    write_action_output("last_allowed_attempt", last_attempt)
+
+
+def post_budget_report() -> None:
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    event = read_event()
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    repository_owner = repository.split("/", maxsplit=1)[0]
+    target = pr_budget_target(event_name, event, repository_owner)
+    if target is None:
+        return
+
+    number, _comment_id = target
+    head_result = gh(
+        [
+            "pr",
+            "view",
+            str(number),
+            "--json",
+            "headRefOid",
+            "--jq",
+            ".headRefOid",
+        ]
+    )
+    head_sha = head_result.stdout.strip()
+    if not head_sha:
+        raise RuntimeError(f"Unable to read the head SHA for PR #{number}")
+
+    reason = os.environ.get("BUDGET_REASON", "")
+    if reason not in {"limit_exhausted", "budget_check_failed"}:
+        reason = "budget_check_failed"
+
+    current_run_id = os.environ.get("GITHUB_RUN_ID", "")
+    current_attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if not current_run_id or not current_attempt:
+        raise RuntimeError("Current GitHub Actions run identity is missing")
+
+    server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    current_url = (
+        f"{server_url}/{repository}/actions/runs/{current_run_id}"
+        f"?attempt={current_attempt}"
+    )
+    attempts = os.environ.get("BUDGET_ATTEMPTS", "")
+    lines = [
+        "### Статус: нужен человек",
+        f"Причина: `{reason}`",
+        f"Текущий HEAD SHA PR: `{head_sha}`",
+    ]
+    if attempts:
+        lines.append(f"Учтено Actions attempts: {attempts} из {PR_AGENT_BUDGET}.")
+
+    last_run_id = os.environ.get("BUDGET_LAST_RUN_ID", "")
+    last_attempt = os.environ.get("BUDGET_LAST_ATTEMPT", "")
+    if last_run_id and last_attempt:
+        last_url = (
+            f"{server_url}/{repository}/actions/runs/{last_run_id}"
+            f"?attempt={last_attempt}"
+        )
+        lines.append(f"Последний разрешённый запуск: [логи]({last_url})")
+    lines.append(f"Текущий отказавший запуск: [логи]({current_url})")
+    if reason == "budget_check_failed":
+        lines.append("Модель не запускалась: не удалось полностью проверить Actions history.")
+
+    gh(["pr", "comment", str(number), "--body", "\n\n".join(lines)])
 
 
 def configured_model(agent: str, config_path: Path | None = None) -> str:
@@ -1182,6 +1457,8 @@ def main() -> None:
         "command",
         choices={
             "route",
+            "budget-check",
+            "budget-report",
             "context",
             "run",
             "post",
@@ -1198,6 +1475,8 @@ def main() -> None:
     args = parser.parse_args()
     commands = {
         "route": route,
+        "budget-check": check_pr_budget,
+        "budget-report": post_budget_report,
         "context": write_context,
         "run": run_opencode,
         "post": post_comment,
