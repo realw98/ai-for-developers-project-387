@@ -23,6 +23,7 @@ jobs:
     outputs:
       data: ${{ steps.route.outputs.data }}
       mode: ${{ steps.route.outputs.mode }}
+      inline: ${{ steps.route.outputs.inline }}
     steps:
       - name: Check out workflow scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -284,11 +285,33 @@ jobs:
         run: python3 "$RUNNER_TEMP/opencode_github.py" publish
 
       - name: Explain unavailable PR branch
-        if: ${{ failure() && steps.prepare-branch.outcome == 'failure' }}
+        if: ${{ failure() && steps.prepare-branch.outcome == 'failure' && needs.route.outputs.inline != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
         run: python3 "$RUNNER_TEMP/opencode_github.py" branch-unavailable
+
+  implement-failure:
+    needs: [route, implement]
+    if: ${{ always() && needs.implement.result == 'failure' && needs.route.outputs.inline == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Report implementation failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 .github/scripts/opencode_github.py execution-failure
 
   full:
     needs: route
@@ -306,6 +329,9 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Snapshot trusted failure reporter
+        run: cp .github/scripts/opencode_github.py "$RUNNER_TEMP/opencode_github.py"
 
       - name: Check publication token
         uses: ./.github/actions/check-opencode-publish-token
@@ -352,3 +378,10 @@ jobs:
       - name: Run project quality gates
         if: ${{ steps.changes.outputs.changed == 'true' }}
         run: make check
+
+      - name: Report full-mode failure
+        if: ${{ failure() && needs.route.outputs.inline == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+        run: python3 "$RUNNER_TEMP/opencode_github.py" execution-failure

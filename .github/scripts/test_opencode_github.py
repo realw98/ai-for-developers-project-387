@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,12 +13,15 @@ from opencode_github import (
     configured_model,
     gh,
     parse_command,
+    post_body,
     post_triage_failure,
     prepare_branch,
     publish_implementation,
+    report_execution_failure,
     route_event,
     write_context,
 )
+from opencode_github import route as route_command
 
 
 class ParseCommandTests(unittest.TestCase):
@@ -181,12 +185,13 @@ class RouteEventTests(unittest.TestCase):
             )
             self.assertEqual(route["mode"], "blocked")
 
-    def test_inline_diff_comments_route_full_and_implement_with_anchor(self):
-        for mode in ("full", "implement"):
+    def test_inline_diff_comments_route_supported_modes_with_anchor(self):
+        for mode in ("ask", "full", "implement"):
             event = {
                 "action": "created",
                 "repository": {"owner": {"login": self.repository_owner}},
                 "comment": {
+                    "id": 700,
                     "body": f"/oc {mode} fix this line",
                     "user": {
                         "login": self.repository_owner,
@@ -215,9 +220,11 @@ class RouteEventTests(unittest.TestCase):
             self.assertEqual(route["mode"], mode)
             self.assertEqual(route["target"], "pull_request")
             self.assertEqual(route["number"], 7)
+            self.assertEqual(route["inline_comment"]["thread_id"], 700)
             self.assertEqual(
                 route["inline_comment"],
                 {
+                    "thread_id": 700,
                     "path": "src/example.py",
                     "line": 12,
                     "original_line": 11,
@@ -227,6 +234,120 @@ class RouteEventTests(unittest.TestCase):
                     "diff_hunk": "@@ -8,4 +8,5 @@\n+new code",
                 },
             )
+
+    def test_inline_ask_allows_shorthand_and_prs_by_other_authors(self):
+        for body in (
+            "/oc ask explain this line",
+            "/oc explain this line",
+        ):
+            event = {
+                "action": "created",
+                "comment": {
+                    "id": 701,
+                    "body": body,
+                    "user": {
+                        "login": self.repository_owner,
+                        "type": "User",
+                    },
+                },
+                "pull_request": {
+                    "number": 7,
+                    "user": {"login": "another-author"},
+                },
+            }
+
+            route = route_event(
+                "pull_request_review_comment",
+                event,
+                self.repository_owner,
+            )
+
+            self.assertEqual(route["mode"], "ask")
+            self.assertEqual(route["prompt"], "explain this line")
+            self.assertEqual(route["target"], "pull_request")
+            self.assertEqual(route["inline_comment"]["thread_id"], 701)
+
+    def test_inline_reply_routes_to_root_review_comment(self):
+        event = {
+            "action": "created",
+            "comment": {
+                "id": 701,
+                "in_reply_to_id": 700,
+                "body": "/oc ask explain this line",
+                "user": {"login": self.repository_owner, "type": "User"},
+            },
+            "pull_request": {
+                "number": 7,
+                "user": {"login": "another-author"},
+            },
+        }
+
+        route = route_event(
+            "pull_request_review_comment",
+            event,
+            self.repository_owner,
+        )
+
+        self.assertEqual(route["mode"], "ask")
+        self.assertEqual(route["inline_comment"]["thread_id"], 700)
+
+    def test_inline_bare_ask_routes_to_help_in_review_thread(self):
+        event = {
+            "action": "created",
+            "comment": {
+                "id": 700,
+                "body": "/oc ask",
+                "user": {"login": self.repository_owner, "type": "User"},
+            },
+            "pull_request": {
+                "number": 7,
+                "user": {"login": "another-author"},
+            },
+        }
+
+        route = route_event(
+            "pull_request_review_comment",
+            event,
+            self.repository_owner,
+        )
+
+        self.assertEqual(route["mode"], "help")
+        self.assertEqual(route["inline_comment"]["thread_id"], 700)
+
+    def test_route_exports_inline_output_for_workflow_conditions(self):
+        event = {
+            "action": "created",
+            "repository": {"owner": {"login": self.repository_owner}},
+            "comment": {
+                "id": 700,
+                "body": "/oc ask explain this line",
+                "user": {"login": self.repository_owner, "type": "User"},
+            },
+            "pull_request": {
+                "number": 7,
+                "user": {"login": "another-author"},
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "github-output"
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_EVENT_NAME": "pull_request_review_comment",
+                        "GITHUB_REPOSITORY": "repository-owner/project",
+                        "GITHUB_OUTPUT": str(output_path),
+                    },
+                ),
+                patch("opencode_github.read_event", return_value=event),
+            ):
+                route_command()
+
+            output = output_path.read_text(encoding="utf-8")
+
+        self.assertIn("mode=ask\n", output)
+        self.assertIn("inline=true\n", output)
 
     def test_inline_command_requires_owner_authored_pr(self):
         event = {
@@ -277,27 +398,28 @@ class RouteEventTests(unittest.TestCase):
 
         self.assertEqual(route["mode"], "ignore")
 
-    def test_inline_comments_only_accept_full_and_implement_commands(self):
-        event = {
-            "action": "created",
-            "repository": {"owner": {"login": self.repository_owner}},
-            "comment": {
-                "body": "/oc ask explain this line",
-                "user": {"login": self.repository_owner, "type": "User"},
-            },
-            "pull_request": {
-                "number": 7,
-                "user": {"login": self.repository_owner},
-            },
-        }
+    def test_inline_comments_still_ignore_unsupported_modes(self):
+        for mode in ("review", "triage", "implement-spec"):
+            event = {
+                "action": "created",
+                "repository": {"owner": {"login": self.repository_owner}},
+                "comment": {
+                    "body": f"/oc {mode} explain this line",
+                    "user": {"login": self.repository_owner, "type": "User"},
+                },
+                "pull_request": {
+                    "number": 7,
+                    "user": {"login": self.repository_owner},
+                },
+            }
 
-        route = route_event(
-            "pull_request_review_comment",
-            event,
-            self.repository_owner,
-        )
+            route = route_event(
+                "pull_request_review_comment",
+                event,
+                self.repository_owner,
+            )
 
-        self.assertEqual(route["mode"], "ignore")
+            self.assertEqual(route["mode"], "ignore")
 
     def test_argument_free_review_runs_on_pr(self):
         route = route_event(
@@ -421,6 +543,164 @@ class RouteEventTests(unittest.TestCase):
 
         self.assertEqual(route["mode"], "auto-triage")
         self.assertEqual(route["action"], "reopened")
+
+
+class InlineReplyTests(unittest.TestCase):
+    def test_post_body_replies_to_inline_review_thread(self):
+        body = "The change validates this boundary."
+        route_data = {
+            "target": "pull_request",
+            "number": 7,
+            "inline_comment": {"thread_id": 700},
+        }
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {
+                    "ROUTE_DATA": json.dumps(route_data),
+                    "RESULT_FILE": str(Path(directory) / "response.md"),
+                    "GITHUB_REPOSITORY": "repository-owner/project",
+                },
+                clear=True,
+            ),
+            patch("opencode_github.gh") as gh_mock,
+        ):
+            post_body(
+                "pull_request",
+                7,
+                body,
+                token_env="GH_TOKEN",
+            )
+
+        gh_mock.assert_called_once_with(
+            [
+                "api",
+                "repos/{owner}/{repo}/pulls/7/comments/700/replies",
+                "-f",
+                f"body={body}",
+            ],
+            token_env="GH_TOKEN",
+        )
+
+    def test_inline_reply_failure_falls_back_to_pr_conversation(self):
+        body = "Implementation is ready."
+        route_data = {
+            "target": "pull_request",
+            "number": 7,
+            "inline_comment": {"thread_id": 700},
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            response_path = Path(directory) / "response.md"
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "RESULT_FILE": str(response_path),
+                        "GITHUB_REPOSITORY": "repository-owner/project",
+                    },
+                    clear=True,
+                ),
+                patch(
+                    "opencode_github.gh",
+                    side_effect=[
+                        subprocess.CalledProcessError(1, ["gh", "api"]),
+                        None,
+                    ],
+                ) as gh_mock,
+            ):
+                post_body("pull_request", 7, body)
+
+            self.assertEqual(gh_mock.call_count, 2)
+            self.assertEqual(
+                gh_mock.call_args_list[1].args[0][:3],
+                ["pr", "comment", "7"],
+            )
+            posted_body = response_path.read_text(encoding="utf-8")
+            self.assertIn(
+                "could not be attached to the inline review thread",
+                posted_body,
+            )
+            self.assertIn(body, posted_body)
+
+    def test_inline_reply_without_thread_id_falls_back_to_pr_conversation(self):
+        body = "The thread is no longer available."
+        route_data = {
+            "target": "pull_request",
+            "number": 7,
+            "inline_comment": {},
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            response_path = Path(directory) / "response.md"
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "RESULT_FILE": str(response_path),
+                        "GITHUB_REPOSITORY": "repository-owner/project",
+                    },
+                    clear=True,
+                ),
+                patch("opencode_github.gh") as gh_mock,
+            ):
+                post_body("pull_request", 7, body)
+
+            gh_mock.assert_called_once()
+            self.assertEqual(
+                gh_mock.call_args.args[0][:3],
+                ["pr", "comment", "7"],
+            )
+            self.assertIn(
+                "could not be attached to the inline review thread",
+                response_path.read_text(encoding="utf-8"),
+            )
+
+    def test_implementation_failure_posts_a_generic_message(self):
+        route_data = {
+            "mode": "implement",
+            "target": "pull_request",
+            "number": 7,
+            "inline_comment": {"thread_id": 700},
+        }
+
+        with (
+            patch.dict(os.environ, {"ROUTE_DATA": json.dumps(route_data)}),
+            patch("opencode_github.post_body") as post,
+        ):
+            report_execution_failure()
+
+        post.assert_called_once_with(
+            "pull_request",
+            7,
+            "OpenCode could not complete this implementation. Check the "
+            "workflow run for details; changes may be incomplete.",
+        )
+
+    def test_full_failure_posts_a_generic_message(self):
+        route_data = {
+            "mode": "full",
+            "target": "pull_request",
+            "number": 7,
+            "inline_comment": {"thread_id": 700},
+        }
+
+        with (
+            patch.dict(os.environ, {"ROUTE_DATA": json.dumps(route_data)}),
+            patch("opencode_github.post_body") as post,
+        ):
+            report_execution_failure()
+
+        post.assert_called_once_with(
+            "pull_request",
+            7,
+            "OpenCode could not complete the full request. Check the workflow "
+            "run for details; partial changes may already have been made.",
+        )
 
 
 class TriageCompletionTests(unittest.TestCase):
@@ -1172,6 +1452,117 @@ class ImplementationWorkflowTests(unittest.TestCase):
                 ).read_text(encoding="utf-8")
             )["agents"]["full"]["system"],
         )
+
+    def test_full_job_reports_failures_with_the_workflow_token(self):
+        job = self.job("full")
+        failure = self.step(job, "Report full-mode failure")
+        snapshot = self.step(job, "Snapshot trusted failure reporter")
+
+        self.assertIn(
+            'cp .github/scripts/opencode_github.py "$RUNNER_TEMP/opencode_github.py"',
+            snapshot,
+        )
+        self.assertIn(
+            "if: ${{ failure() && needs.route.outputs.inline == 'true' }}",
+            failure,
+        )
+        self.assertIn("GH_TOKEN: ${{ github.token }}", failure)
+        self.assertIn(
+            'python3 "$RUNNER_TEMP/opencode_github.py" execution-failure',
+            failure,
+        )
+
+    def test_implementation_failure_notice_has_separate_write_scoped_job(self):
+        job = self.job("implement-failure")
+        self.assertIn("needs: [route, implement]", job)
+        self.assertIn(
+            "needs.implement.result == 'failure' && "
+            "needs.route.outputs.inline == 'true'",
+            job,
+        )
+        self.assertIn("issues: write", job)
+        self.assertIn("pull-requests: write", job)
+        self.assertIn("execution-failure", job)
+        self.assertIn("ref: ${{ github.event.repository.default_branch }}", job)
+
+        implementation = self.job("implement")
+        self.assertNotIn("issues: write", implementation)
+        self.assertNotIn("pull-requests: write", implementation)
+        unavailable = self.step(implementation, "Explain unavailable PR branch")
+        self.assertIn("branch-unavailable", unavailable)
+        self.assertIn("needs.route.outputs.inline != 'true'", unavailable)
+
+    def test_full_inline_instructions_reply_to_thread_and_fallback(self):
+        repository_root = Path(__file__).resolve().parents[2]
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        context_path = Path(temporary_directory.name) / "context.md"
+        details = {
+            "number": 7,
+            "title": "Explain the validation change",
+            "body": "PR body",
+            "url": "https://example.com/pull/7",
+            "state": "open",
+            "labels": [],
+            "comments": [],
+            "baseRefName": "main",
+            "baseRefOid": "base-sha",
+        }
+        route_data = {
+            "mode": "full",
+            "target": "pull_request",
+            "number": 7,
+            "prompt": "explain the validation change",
+            "inline_comment": {
+                "thread_id": 700,
+                "path": "src/example.py",
+                "line": 12,
+            },
+        }
+
+        def gh_response(args, **_kwargs):
+            if args[:2] == ["pr", "view"]:
+                return type("Result", (), {"stdout": json.dumps(details)})()
+            if args[:2] == ["pr", "diff"]:
+                return type("Result", (), {"stdout": "PR patch"})()
+            self.fail(f"Unexpected gh call: {args}")
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ROUTE_DATA": json.dumps(route_data),
+                    "CONTEXT_FILE": str(context_path),
+                    "GITHUB_EVENT_NAME": "pull_request_review_comment",
+                },
+            ),
+            patch(
+                "opencode_github.read_event",
+                return_value={
+                    "comment": {"body": "/oc full explain the validation change"}
+                },
+            ),
+            patch("opencode_github.referenced_issue_context", return_value=[]),
+            patch("opencode_github.gh", side_effect=gh_response),
+        ):
+            write_context()
+
+        content = context_path.read_text(encoding="utf-8")
+        fenced = re.search(r"```json\n(.*)\n```", content, re.DOTALL)
+        context = json.loads(fenced.group(1))
+        full_instructions = json.loads(
+            (repository_root / ".github" / "opencode-ci.json").read_text(
+                encoding="utf-8"
+            )
+        )["agents"]["full"]["system"]
+
+        self.assertEqual(context["inline_comment"]["thread_id"], 700)
+        self.assertIn(
+            "review thread identified by inline_comment.thread_id",
+            content,
+        )
+        self.assertIn("inline review-comment request", full_instructions)
+        self.assertIn("fallback", full_instructions)
 
 
 class WriteContextTests(unittest.TestCase):

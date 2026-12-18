@@ -55,9 +55,22 @@ fixed point and diff target to review against. A bare `/oc`, `/oc ask`, or
 `/oc full` without a request also receives usage guidance. Without a mode
 keyword, the read-only `ask` agent is used.
 
-Inline review comments trigger only `/oc full` and `/oc implement`; other modes
-are ignored there. Reviews submitted as a single review body are not command
-triggers.
+Inline review comments accept `/oc ask`, `/oc full`, and `/oc implement`, as
+well as a plain `/oc <request>` prompt (which defaults to `ask`). The commenter
+must be the repository owner; `ask` can run on a PR by any author, while
+`full` and `implement` still require an owner-authored PR. Other modes are
+ignored. Reviews submitted as a single review body are not command triggers.
+Responses reply in the same inline review thread, including when the command
+was added as a reply in that thread. If GitHub cannot accept the thread reply,
+the response is posted in the PR conversation with a notice.
+
+For inline commands, `ask` responses and `implement` completion/failure
+messages are posted by the workflow adapter. `full` posts its own successful
+response; a workflow failure also adds a generic inline failure notice.
+`implement` failure notices cover workflow stages without exposing raw logs.
+Outside inline commands, existing response behavior is unchanged. These
+reply-location rules do not change the modes' repository or publication side
+effects.
 
 Manual `/oc triage` applies one category label and one state label immediately,
 replacing existing triage labels while preserving unrelated labels. It posts
@@ -153,9 +166,11 @@ agent execution, and publication.
 authentication; when both are set, `gh` uses `GH_TOKEN` first, and when only
 `GITHUB_TOKEN` is set, `gh` uses that token instead. The ask agent relies on
 the second form. Workflow
-adapters use `GITHUB_TOKEN` for their limited comments and label changes.
-`OPENCODE_PUBLISH_TOKEN` is used for branch pushes, PR creation, and publication
-comments so those events can start other workflows automatically.
+adapters use `GITHUB_TOKEN` for limited comments and label changes.
+`OPENCODE_PUBLISH_TOKEN` is used for branch pushes, PR creation, and
+implementation completion comments so those events can start other workflows
+automatically. Inline execution-failure notices use a separate job with
+`GITHUB_TOKEN`, keeping write permissions out of the implementation agent job.
 
 The agents have different authority:
 
@@ -174,11 +189,14 @@ The agents have different authority:
   remains issue-only.
 - `full` works independently. It receives both `GITHUB_TOKEN` for its
   owner-authorized GitHub operations and `OPENCODE_PUBLISH_TOKEN` for publishing.
-  It commits, pushes, creates the PR, and posts its completion comment itself;
-  no post-run publication adapter runs for this mode. For push and PR creation,
-  its instructions require a command-scoped `GH_TOKEN` set to
+  It commits, pushes, creates the PR, and posts its success comment itself; no
+  post-run success publication adapter runs for this mode. For push and PR
+  creation, its instructions require a command-scoped `GH_TOKEN` set to
   `OPENCODE_PUBLISH_TOKEN`. For other GitHub operations it uses `GITHUB_TOKEN`.
-  The workflow still runs `make check` after the agent when it detects changes.
+  For an inline request, its task context supplies the review-thread root ID and
+  directs it to reply there, falling back to a PR conversation comment if that
+  fails. The workflow still runs `make check` after the agent when it detects
+  changes; a failure gets a generic workflow-authored notice.
 
 The `full` process can run shell commands, so its access to
 `OPENCODE_PUBLISH_TOKEN` is not technically restricted to publication. The
