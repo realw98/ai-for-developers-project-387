@@ -79,7 +79,7 @@ describe("owner meeting types page", () => {
       </Toaster>,
     )
 
-    await user.click(screen.getByRole("link", { name: "Администрирование" }))
+    await user.click(screen.getByRole("link", { name: "Вход для владельца" }))
 
     expect(screen.getByRole("heading", { level: 1, name: "Типы встреч" })).toBeInTheDocument()
   })

@@ -43,7 +43,7 @@ export function HomePage() {
           className="inline-flex min-h-10 items-center rounded-full border border-[#d6d8d1] px-5 py-2 text-sm font-medium text-[#30352e] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#252a23]"
           to="/owner/meeting-types"
         >
-          Администрирование
+          Вход для владельца
         </Link>
       </header>
 

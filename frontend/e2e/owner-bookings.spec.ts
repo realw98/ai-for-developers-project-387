@@ -66,7 +66,7 @@ test("a guest booking appears in the owner's upcoming list", async ({ page, requ
 
   // The owner finds the same meeting in the upcoming agenda.
   await page.goto("/")
-  await page.getByRole("link", { name: "Администрирование" }).click()
+  await page.getByRole("link", { name: "Вход для владельца" }).click()
   await page.getByRole("link", { name: "Предстоящие встречи" }).click()
 
   await expect(page.getByRole("heading", { level: 1, name: "Предстоящие встречи" })).toBeVisible()

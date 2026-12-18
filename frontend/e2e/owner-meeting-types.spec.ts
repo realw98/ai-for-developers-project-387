@@ -5,7 +5,7 @@ test("the owner creates a meeting type and sees it in the list", async ({ page }
 
   await page.goto("/")
 
-  await page.getByRole("link", { name: "Администрирование" }).click()
+  await page.getByRole("link", { name: "Вход для владельца" }).click()
 
   await expect(page.getByRole("heading", { level: 1, name: "Типы встреч" })).toBeVisible()
 
