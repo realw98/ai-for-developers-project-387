@@ -64,13 +64,16 @@ replacing existing triage labels while preserving unrelated labels. It posts
 an optional triage comment only when the agent returns one. The former
 `/oc triage apply` confirmation step is no longer used.
 
-Automatic triage runs on newly opened and reopened issues. It applies one
+Automatic triage runs in the separate `auto-triage.yml` workflow on newly opened
+and reopened issues; `opencode.yml` handles only owner-issued commands. Issues
+created by bot accounts are skipped, including issues created by Actions or an
+agent using `GITHUB_TOKEN` (authored as `github-actions[bot]`). It applies one
 category label and one state label, preserves unrelated labels, and posts
 comments only when the triage outcome needs a note or an agent brief. Every
-triage comment starts with the repository's AI-generated disclaimer. An issue
-with a state label is left alone on `opened`; on `reopened`, triage is
-re-evaluated and existing category/state labels are replaced while unrelated
-labels are preserved.
+triage comment starts with the repository's AI-generated disclaimer. A
+human-authored issue with a state label is left alone on `opened`; on
+`reopened`, triage is re-evaluated and existing category/state labels are
+replaced while unrelated labels are preserved.
 The workflow never closes or assigns issues during triage.
 
 For `implement-spec`, tickets are referenced with `Closes #...` in the PR body

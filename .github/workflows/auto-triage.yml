@@ -1,0 +1,73 @@
+name: Automatic issue triage
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions: {}
+
+concurrency:
+  group: auto-triage-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      data: ${{ steps.route.outputs.data }}
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Route the event
+        id: route
+        run: python3 .github/scripts/opencode_github.py route
+
+  triage:
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'auto-triage' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up OpenCode
+        uses: ./.github/actions/setup-opencode
+
+      - name: Build task context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+        run: python3 .github/scripts/opencode_github.py context
+
+      - name: Classify issue
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
+          OPENCODE_CONFIG_CONTENT: '{"mcp":{"servers":{"render":{"disabled":true}}}}'
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py run
+
+      - name: Apply triage labels and post optional comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py triage

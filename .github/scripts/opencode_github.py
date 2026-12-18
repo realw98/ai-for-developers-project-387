@@ -82,6 +82,14 @@ def route_event(
         action = event.get("action")
         issue = event.get("issue", {})
         if action in {"opened", "reopened"} and issue.get("number"):
+            author = issue.get("user") or {}
+            author_login = str(author.get("login", ""))
+            if (
+                author.get("type") == "Bot"
+                or author_login.casefold().endswith("[bot]")
+            ):
+                return {"mode": "ignore"}
+
             labels = {
                 item.get("name")
                 for item in issue.get("labels", [])

@@ -371,6 +371,26 @@ class RouteEventTests(unittest.TestCase):
             self.assertEqual(route["mode"], "auto-triage")
             self.assertEqual(route["number"], 42)
 
+    def test_bot_authored_issues_are_not_auto_triaged(self):
+        bot_authors = (
+            {"login": "automation", "type": "Bot"},
+            {"login": "github-actions[bot]", "type": "User"},
+        )
+
+        for action in ("opened", "reopened"):
+            for author in bot_authors:
+                with self.subTest(action=action, author=author):
+                    route = route_event(
+                        "issues",
+                        {
+                            "action": action,
+                            "issue": {"number": 42, "user": author},
+                        },
+                        self.repository_owner,
+                    )
+
+                    self.assertEqual(route["mode"], "ignore")
+
     def test_opened_issue_with_existing_state_label_is_left_untouched(self):
         route = route_event(
             "issues",
