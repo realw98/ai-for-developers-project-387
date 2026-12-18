@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.11.0...v0.12.0) (2026-12-18)
+
+
+### Features
+
+* **frontend:** переименовать кнопку входа владельца на главной в "Вход для владельца" ([#25](https://github.com/realw98/ai-for-developers-project-387/issues/25)) ([a88bc24](https://github.com/realw98/ai-for-developers-project-387/commit/a88bc2496b1bcf80242022fc2fe89c24df41a63c))
+
 ## [0.11.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.10.0...v0.11.0) (2026-12-18)
 
 
