@@ -22,7 +22,7 @@ File issues only into the user's own repo. Never file into `mattpocock/skills` (
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
 
-This setting controls routine PR discovery, not explicit owner requests. The OpenCode workflow accepts commands in top-level PR conversation comments; PR triage is only run when explicitly requested. Inline review comments are not command triggers.
+This setting controls routine PR discovery, not explicit owner requests. The OpenCode workflow accepts commands in top-level PR conversation comments; PR triage is only run when explicitly requested. Inline review comments can trigger `/oc full` and `/oc implement` on PRs authored by the repository owner.
 
 When set to `yes`, PRs run through the same labels and states as issues, using the `gh pr` equivalents:
 

@@ -13,6 +13,8 @@ from opencode_github import (
     gh,
     parse_command,
     post_triage_failure,
+    prepare_branch,
+    publish_implementation,
     route_event,
     write_context,
 )
@@ -106,13 +108,24 @@ class ParseCommandTests(unittest.TestCase):
 
 
 class RouteEventTests(unittest.TestCase):
-    def event(self, body, *, is_pr=False, login="realw98", user_type="User"):
+    repository_owner = "repository-owner"
+
+    def event(
+        self,
+        body,
+        *,
+        is_pr=False,
+        login=repository_owner,
+        pr_author=repository_owner,
+        user_type="User",
+    ):
         issue = {"number": 7}
         if is_pr:
             issue["pull_request"] = {"url": "https://api.github.com/repos/a/b/pulls/7"}
+            issue["user"] = {"login": pr_author}
         return {
             "action": "created",
-            "repository": {"owner": {"login": "realw98"}},
+            "repository": {"owner": {"login": self.repository_owner}},
             "comment": {"body": body, "user": {"login": login, "type": user_type}},
             "issue": issue,
         }
@@ -121,7 +134,7 @@ class RouteEventTests(unittest.TestCase):
         route = route_event(
             "issue_comment",
             self.event("/oc ask explain this", login="external"),
-            "realw98",
+            self.repository_owner,
         )
         self.assertEqual(route["mode"], "ignore")
 
@@ -130,7 +143,7 @@ class RouteEventTests(unittest.TestCase):
             route = route_event(
                 "issue_comment",
                 self.event(f"/oc {mode} inspect this", is_pr=True),
-                "realw98",
+                self.repository_owner,
             )
             self.assertEqual(route["mode"], mode)
             self.assertEqual(route["target"], "pull_request")
@@ -138,13 +151,24 @@ class RouteEventTests(unittest.TestCase):
         route = route_event(
             "issue_comment",
             self.event("/oc triage inspect this", is_pr=True),
-            "realw98",
+            self.repository_owner,
         )
         self.assertEqual(route["mode"], "blocked")
         self.assertEqual(route["target"], "pull_request")
         self.assertIn("issues only", route["message"])
 
-    def test_pr_blocks_mutating_modes_and_explicit_full_agent(self):
+    def test_owner_authored_pr_allows_full_and_implement(self):
+        for mode in ("full", "implement"):
+            route = route_event(
+                "issue_comment",
+                self.event(f"/oc {mode} make the requested change", is_pr=True),
+                self.repository_owner,
+            )
+
+            self.assertEqual(route["mode"], mode)
+            self.assertEqual(route["target"], "pull_request")
+
+    def test_pr_not_authored_by_repository_owner_blocks_write_modes(self):
         for command in (
             "/oc implement fix this",
             "/oc implement-spec #3",
@@ -152,16 +176,134 @@ class RouteEventTests(unittest.TestCase):
         ):
             route = route_event(
                 "issue_comment",
-                self.event(command, is_pr=True),
-                "realw98",
+                self.event(command, is_pr=True, pr_author="another-author"),
+                self.repository_owner,
             )
             self.assertEqual(route["mode"], "blocked")
+
+    def test_inline_diff_comments_route_full_and_implement_with_anchor(self):
+        for mode in ("full", "implement"):
+            event = {
+                "action": "created",
+                "repository": {"owner": {"login": self.repository_owner}},
+                "comment": {
+                    "body": f"/oc {mode} fix this line",
+                    "user": {
+                        "login": self.repository_owner,
+                        "type": "User",
+                    },
+                    "path": "src/example.py",
+                    "line": 12,
+                    "original_line": 11,
+                    "side": "RIGHT",
+                    "start_line": 10,
+                    "start_side": "RIGHT",
+                    "diff_hunk": "@@ -8,4 +8,5 @@\n+new code",
+                },
+                "pull_request": {
+                    "number": 7,
+                    "user": {"login": self.repository_owner},
+                },
+            }
+
+            route = route_event(
+                "pull_request_review_comment",
+                event,
+                self.repository_owner,
+            )
+
+            self.assertEqual(route["mode"], mode)
+            self.assertEqual(route["target"], "pull_request")
+            self.assertEqual(route["number"], 7)
+            self.assertEqual(
+                route["inline_comment"],
+                {
+                    "path": "src/example.py",
+                    "line": 12,
+                    "original_line": 11,
+                    "side": "RIGHT",
+                    "start_line": 10,
+                    "start_side": "RIGHT",
+                    "diff_hunk": "@@ -8,4 +8,5 @@\n+new code",
+                },
+            )
+
+    def test_inline_command_requires_owner_authored_pr(self):
+        event = {
+            "action": "created",
+            "repository": {"owner": {"login": self.repository_owner}},
+            "comment": {
+                "body": "/oc implement fix this",
+                "user": {"login": self.repository_owner, "type": "User"},
+                "path": "src/example.py",
+                "line": 12,
+            },
+            "pull_request": {
+                "number": 7,
+                "user": {"login": "another-author"},
+            },
+        }
+
+        route = route_event(
+            "pull_request_review_comment",
+            event,
+            self.repository_owner,
+        )
+
+        self.assertEqual(route["mode"], "blocked")
+        self.assertEqual(route["target"], "pull_request")
+
+    def test_inline_command_requires_repository_owner_commenter(self):
+        event = {
+            "action": "created",
+            "repository": {"owner": {"login": self.repository_owner}},
+            "comment": {
+                "body": "/oc implement fix this",
+                "user": {"login": "external", "type": "User"},
+                "path": "src/example.py",
+                "line": 12,
+            },
+            "pull_request": {
+                "number": 7,
+                "user": {"login": self.repository_owner},
+            },
+        }
+
+        route = route_event(
+            "pull_request_review_comment",
+            event,
+            self.repository_owner,
+        )
+
+        self.assertEqual(route["mode"], "ignore")
+
+    def test_inline_comments_only_accept_full_and_implement_commands(self):
+        event = {
+            "action": "created",
+            "repository": {"owner": {"login": self.repository_owner}},
+            "comment": {
+                "body": "/oc ask explain this line",
+                "user": {"login": self.repository_owner, "type": "User"},
+            },
+            "pull_request": {
+                "number": 7,
+                "user": {"login": self.repository_owner},
+            },
+        }
+
+        route = route_event(
+            "pull_request_review_comment",
+            event,
+            self.repository_owner,
+        )
+
+        self.assertEqual(route["mode"], "ignore")
 
     def test_argument_free_review_runs_on_pr(self):
         route = route_event(
             "issue_comment",
             self.event("/oc review", is_pr=True),
-            "realw98",
+            self.repository_owner,
         )
 
         self.assertEqual(route["mode"], "review")
@@ -172,7 +314,7 @@ class RouteEventTests(unittest.TestCase):
         route = route_event(
             "issue_comment",
             self.event("/oc triage", is_pr=True),
-            "realw98",
+            self.repository_owner,
         )
 
         self.assertEqual(route["mode"], "blocked")
@@ -184,7 +326,7 @@ class RouteEventTests(unittest.TestCase):
         route = route_event(
             "issue_comment",
             self.event("/oc review"),
-            "realw98",
+            self.repository_owner,
         )
 
         self.assertEqual(route["mode"], "help")
@@ -195,28 +337,36 @@ class RouteEventTests(unittest.TestCase):
             route = route_event(
                 "issue_comment",
                 self.event(f"/oc {mode}"),
-                "realw98",
+                self.repository_owner,
             )
 
             self.assertEqual(route["mode"], mode)
             self.assertEqual(route["prompt"], "")
 
-    def test_argument_free_implement_modes_stay_blocked_on_pr(self):
-        for command in ("/oc implement", "/oc implement-spec"):
-            route = route_event(
-                "issue_comment",
-                self.event(command, is_pr=True),
-                "realw98",
-            )
+    def test_argument_free_implement_runs_on_owner_authored_pr(self):
+        route = route_event(
+            "issue_comment",
+            self.event("/oc implement", is_pr=True),
+            self.repository_owner,
+        )
 
-            self.assertEqual(route["mode"], "blocked")
+        self.assertEqual(route["mode"], "implement")
+
+    def test_implement_spec_stays_blocked_on_pr(self):
+        route = route_event(
+            "issue_comment",
+            self.event("/oc implement-spec", is_pr=True),
+            self.repository_owner,
+        )
+
+        self.assertEqual(route["mode"], "blocked")
 
     def test_issue_opened_and_reopened_start_auto_triage(self):
         for action in ("opened", "reopened"):
             route = route_event(
                 "issues",
                 {"action": action, "issue": {"number": 42}},
-                "realw98",
+                self.repository_owner,
             )
             self.assertEqual(route["mode"], "auto-triage")
             self.assertEqual(route["number"], 42)
@@ -230,8 +380,8 @@ class RouteEventTests(unittest.TestCase):
                     "number": 42,
                     "labels": [{"name": "ready-for-agent"}],
                 },
-            },
-            "realw98",
+                },
+                self.repository_owner,
         )
 
         self.assertEqual(route["mode"], "ignore")
@@ -245,8 +395,8 @@ class RouteEventTests(unittest.TestCase):
                     "number": 42,
                     "labels": [{"name": "needs-triage"}],
                 },
-            },
-            "realw98",
+                },
+                self.repository_owner,
         )
 
         self.assertEqual(route["mode"], "auto-triage")
@@ -895,7 +1045,250 @@ class AskWorkflowTests(unittest.TestCase):
         self.assertIn("pull-requests: write", ask)
 
 
+class ImplementationWorkflowTests(unittest.TestCase):
+    @staticmethod
+    def workflow():
+        repository_root = Path(__file__).resolve().parents[2]
+        return (
+            repository_root / ".github" / "workflows" / "opencode.yml"
+        ).read_text(encoding="utf-8")
+
+    @classmethod
+    def job(cls, name):
+        workflow = cls.workflow()
+        header = f"\n  {name}:\n"
+        start = workflow.index(header)
+        next_job = re.compile(r"\n  [a-zA-Z][a-zA-Z-]*:\n").search(
+            workflow, start + len(header)
+        )
+        return workflow[start : next_job.start() if next_job else len(workflow)]
+
+    @staticmethod
+    def step(job_text, name):
+        marker = f"- name: {name}\n"
+        start = job_text.index(marker)
+        next_step = job_text.find("\n      - name:", start + len(marker))
+        return job_text[start : next_step if next_step != -1 else len(job_text)]
+
+    def test_inline_review_comments_trigger_only_on_creation(self):
+        self.assertIn(
+            "pull_request_review_comment:\n    types: [created]",
+            self.workflow(),
+        )
+
+    def test_implementation_agent_gets_only_a_read_scoped_github_token(self):
+        job = self.job("implement")
+        agent = self.step(job, "Run implementation agent")
+
+        self.assertIn("contents: read", job)
+        self.assertIn("issues: read", job)
+        self.assertIn("pull-requests: read", job)
+        self.assertNotIn("contents: write", job)
+        self.assertNotIn("issues: write", job)
+        self.assertNotIn("pull-requests: write", job)
+        self.assertIn("needs.route.outputs.mode == 'implement'", agent)
+        self.assertIn("github.token", agent)
+        self.assertNotIn("GITHUB_TOKEN:", agent)
+        self.assertNotIn("OPENCODE_PUBLISH_TOKEN", agent)
+
+    def test_agent_never_receives_the_write_token(self):
+        job = self.job("implement")
+        agent = self.step(job, "Run implementation agent")
+        publisher = self.step(job, "Publish branch and PR")
+
+        self.assertNotIn("OPENCODE_PUBLISH_TOKEN", agent)
+        self.assertIn(
+            "GH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}",
+            publisher,
+        )
+        self.assertNotIn("GITHUB_TOKEN:", publisher)
+        self.assertIn(
+            "OPENCODE_PUBLISH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}",
+            self.step(job, "Prepare implementation branch"),
+        )
+
+    def test_implementation_uses_the_trusted_controller_after_branch_checkout(self):
+        job = self.job("implement")
+        setup = job.index("- name: Set up OpenCode")
+        prepare = job.index("- name: Prepare implementation branch")
+        agent = self.step(job, "Run implementation agent")
+
+        self.assertLess(setup, prepare)
+        self.assertIn(
+            "cp .github/scripts/opencode_github.py "
+            '"$RUNNER_TEMP/opencode_github.py"',
+            self.step(job, "Snapshot trusted OpenCode controller"),
+        )
+        self.assertIn(
+            "python3 \"$RUNNER_TEMP/opencode_github.py\" run",
+            agent,
+        )
+        self.assertIn(
+            "OPENCODE_CONFIG: ${{ runner.temp }}/opencode-ci.json",
+            agent,
+        )
+        self.assertIn('OPENCODE_DISABLE_PROJECT_CONFIG: "1"', agent)
+
+    def test_all_event_checkouts_use_the_trusted_default_branch(self):
+        workflow = self.workflow()
+        self.assertEqual(
+            workflow.count("uses: actions/checkout@"),
+            workflow.count(
+                "ref: ${{ github.event.repository.default_branch }}"
+            ),
+        )
+
+    def test_full_job_does_not_precreate_a_branch(self):
+        job = self.job("full")
+
+        self.assertNotIn("prepare-branch", job)
+        self.assertIn(
+            "Choose a suitable non-default branch yourself",
+            json.loads(
+                (
+                    Path(__file__).resolve().parents[2]
+                    / ".github"
+                    / "opencode-ci.json"
+                ).read_text(encoding="utf-8")
+            )["agents"]["full"]["system"],
+        )
+
+
 class WriteContextTests(unittest.TestCase):
+    def test_pr_context_includes_diff_and_inline_comment_focus(self):
+        with tempfile.TemporaryDirectory() as directory:
+            context_path = Path(directory) / "opencode-context.md"
+            details = {
+                "number": 7,
+                "title": "Improve booking validation",
+                "body": "The PR updates booking validation.",
+                "url": "https://example.com/pull/7",
+                "state": "open",
+                "labels": [],
+                "comments": [],
+                "baseRefName": "main",
+                "baseRefOid": "base-sha",
+                "headRefName": "feature",
+                "headRefOid": "head-sha",
+            }
+            route_data = {
+                "mode": "implement",
+                "target": "pull_request",
+                "number": 7,
+                "prompt": "fix the validation mentioned here",
+                "inline_comment": {
+                    "path": "backend/app/bookings.py",
+                    "line": 42,
+                    "original_line": 40,
+                    "side": "RIGHT",
+                    "diff_hunk": "@@ -39,2 +41,3 @@\n+if booking.invalid:",
+                },
+            }
+            event = {
+                "comment": {
+                    "body": "/oc implement fix the validation mentioned here"
+                }
+            }
+
+            def gh_response(args, **_kwargs):
+                if args[:2] == ["pr", "view"]:
+                    return type("Result", (), {"stdout": json.dumps(details)})()
+                if args[:2] == ["pr", "diff"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"stdout": "diff --git a/bookings.py b/bookings.py\n+change"},
+                    )()
+                self.fail(f"Unexpected gh call: {args}")
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "CONTEXT_FILE": str(context_path),
+                        "GITHUB_EVENT_NAME": "pull_request_review_comment",
+                    },
+                ),
+                patch("opencode_github.read_event", return_value=event),
+                patch(
+                    "opencode_github.referenced_issue_context",
+                    return_value=[],
+                ),
+                patch("opencode_github.gh", side_effect=gh_response),
+            ):
+                write_context()
+
+            content = context_path.read_text(encoding="utf-8")
+            fenced = re.search(r"```json\n(.*)\n```", content, re.DOTALL)
+            context = json.loads(fenced.group(1))
+
+            self.assertEqual(context["command"], route_data["prompt"])
+            self.assertEqual(context["target"], "pull_request")
+            self.assertEqual(context["diff"], "diff --git a/bookings.py b/bookings.py\n+change")
+            self.assertEqual(context["inline_comment"], route_data["inline_comment"])
+            self.assertIn("original PR branch", content)
+            self.assertIn("gh for read-only issue/spec and PR context", content)
+
+    def test_full_pr_context_uses_comment_request_and_diff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            context_path = Path(directory) / "opencode-context.md"
+            details = {
+                "number": 7,
+                "title": "Update validation",
+                "body": "PR task context",
+                "url": "https://example.com/pull/7",
+                "state": "open",
+                "labels": [],
+                "comments": [],
+                "baseRefName": "main",
+                "baseRefOid": "base-sha",
+            }
+            route_data = {
+                "mode": "full",
+                "target": "pull_request",
+                "number": 7,
+                "prompt": "finish the validation change",
+            }
+            event = {
+                "comment": {"body": "/oc full finish the validation change"}
+            }
+
+            def gh_response(args, **_kwargs):
+                if args[:2] == ["pr", "view"]:
+                    return type("Result", (), {"stdout": json.dumps(details)})()
+                if args[:2] == ["pr", "diff"]:
+                    return type("Result", (), {"stdout": "PR patch"})()
+                self.fail(f"Unexpected gh call: {args}")
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "CONTEXT_FILE": str(context_path),
+                        "GITHUB_EVENT_NAME": "issue_comment",
+                    },
+                ),
+                patch("opencode_github.read_event", return_value=event),
+                patch(
+                    "opencode_github.referenced_issue_context",
+                    return_value=[],
+                ),
+                patch("opencode_github.gh", side_effect=gh_response),
+            ):
+                write_context()
+
+            content = context_path.read_text(encoding="utf-8")
+            fenced = re.search(r"```json\n(.*)\n```", content, re.DOTALL)
+            context = json.loads(fenced.group(1))
+
+            self.assertEqual(context["command"], route_data["prompt"])
+            self.assertEqual(context["diff"], "PR patch")
+            self.assertIn("command text as the task", content)
+            self.assertIn("PR title/body and diff as context", content)
+            self.assertIn("Choose a suitable non-default branch", content)
+
     def test_context_keeps_the_last_50_comments(self):
         with tempfile.TemporaryDirectory() as directory:
             context_path = Path(directory) / "opencode-context.md"
@@ -948,6 +1341,278 @@ class WriteContextTests(unittest.TestCase):
             self.assertEqual(
                 context["issue_or_pr"]["comments_truncated"], 10
             )
+
+
+class PrepareBranchTests(unittest.TestCase):
+    def test_issue_implementation_keeps_the_prepared_issue_branch(self):
+        route_data = {
+            "mode": "implement",
+            "target": "issue",
+            "number": 7,
+        }
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ROUTE_DATA": json.dumps(route_data),
+                    "GITHUB_RUN_ID": "123",
+                },
+                clear=True,
+            ),
+            patch("opencode_github.subprocess.run") as run,
+        ):
+            prepare_branch()
+
+        run.assert_called_once_with(
+            ["git", "switch", "-c", "opencode/issue-7-123"],
+            check=True,
+        )
+
+    def test_pr_implementation_checks_out_and_preflights_the_original_branch(self):
+        route_data = {
+            "mode": "implement",
+            "target": "pull_request",
+            "number": 7,
+        }
+        details = {
+            "headRefName": "feature/fix",
+            "headRefOid": "head-sha",
+            "headRepository": {"nameWithOwner": "repository-owner/project"},
+        }
+        completed = type(
+            "Result",
+            (),
+            {"returncode": 0, "stdout": "", "stderr": ""},
+        )
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ROUTE_DATA": json.dumps(route_data),
+                    "GITHUB_REPOSITORY": "repository-owner/project",
+                    "GH_TOKEN": "read-token",
+                    "OPENCODE_PUBLISH_TOKEN": "publish-token",
+                },
+                clear=True,
+            ),
+            patch(
+                "opencode_github.gh",
+                return_value=type("Result", (), {"stdout": json.dumps(details)})(),
+            ) as gh_mock,
+            patch("opencode_github.subprocess.run", return_value=completed()) as run,
+        ):
+            prepare_branch()
+
+        gh_mock.assert_called_once()
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn(
+            ["git", "switch", "-c", "feature/fix"],
+            commands,
+        )
+        self.assertIn(
+            [
+                "git",
+                "push",
+                "--dry-run",
+                "https://github.com/repository-owner/project.git",
+                "HEAD:refs/heads/feature/fix",
+            ],
+            commands,
+        )
+        self.assertFalse(any("publish-token" in arg for command in commands for arg in command))
+        dry_run = next(call for call in run.call_args_list if call.args[0][1:3] == ["push", "--dry-run"])
+        self.assertIn("GIT_CONFIG_VALUE_0", dry_run.kwargs["env"])
+
+    def test_pr_implementation_stops_before_agent_when_branch_is_not_writable(self):
+        route_data = {
+            "mode": "implement",
+            "target": "pull_request",
+            "number": 7,
+        }
+        details = {
+            "headRefName": "feature/fix",
+            "headRefOid": "head-sha",
+            "headRepository": {"nameWithOwner": "repository-owner/project"},
+        }
+
+        def run(command, **_kwargs):
+            if command[:3] == ["git", "push", "--dry-run"]:
+                return type(
+                    "Result",
+                    (),
+                    {
+                        "returncode": 1,
+                        "stdout": "",
+                        "stderr": "permission denied",
+                    },
+                )()
+            return type(
+                "Result",
+                (),
+                {"returncode": 0, "stdout": "", "stderr": ""},
+            )()
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ROUTE_DATA": json.dumps(route_data),
+                    "GITHUB_REPOSITORY": "repository-owner/project",
+                    "GH_TOKEN": "read-token",
+                    "OPENCODE_PUBLISH_TOKEN": "publish-token",
+                },
+                clear=True,
+            ),
+            patch(
+                "opencode_github.gh",
+                return_value=type("Result", (), {"stdout": json.dumps(details)})(),
+            ),
+            patch("opencode_github.subprocess.run", side_effect=run),
+            self.assertRaisesRegex(
+                RuntimeError,
+                "original PR branch is not writable",
+            ),
+        ):
+            prepare_branch()
+
+
+class PublishImplementationTests(unittest.TestCase):
+    def test_pr_implementation_pushes_to_the_original_branch(self):
+        route_data = {
+            "mode": "implement",
+            "target": "pull_request",
+            "number": 7,
+        }
+        details = {
+            "url": "https://example.com/pull/7",
+            "headRefName": "feature/fix",
+            "headRepository": {"nameWithOwner": "repository-owner/project"},
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = Path(directory) / "result.md"
+            result_path.write_text("Fixed the validation.", encoding="utf-8")
+
+            def run(command, **_kwargs):
+                if command == ["git", "branch", "--show-current"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "feature/fix", "stderr": ""},
+                    )()
+                if command == [
+                    "git",
+                    "remote",
+                    "get-url",
+                    "opencode-pr-head",
+                ]:
+                    return type(
+                        "Result",
+                        (),
+                        {
+                            "returncode": 0,
+                            "stdout": "https://github.com/repository-owner/project.git",
+                            "stderr": "",
+                        },
+                    )()
+                if command == ["git", "diff", "--cached", "--quiet"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "", "stderr": ""},
+                    )()
+                if command[:2] == ["git", "rev-list"]:
+                    return type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "1", "stderr": ""},
+                    )()
+                return type(
+                    "Result",
+                    (),
+                    {"returncode": 0, "stdout": "", "stderr": ""},
+                )()
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "GH_TOKEN": "publish-token",
+                        "RESULT_FILE": str(result_path),
+                    },
+                    clear=True,
+                ),
+                patch("opencode_github.read_event", return_value={}),
+                patch("opencode_github.pull_request_details", return_value=details),
+                patch("opencode_github.subprocess.run", side_effect=run) as run_mock,
+                patch("opencode_github.post_body") as post,
+            ):
+                publish_implementation()
+
+        commands = [call.args[0] for call in run_mock.call_args_list]
+        self.assertIn(
+            [
+                "git",
+                "push",
+                "opencode-pr-head",
+                "HEAD:refs/heads/feature/fix",
+            ],
+            commands,
+        )
+        self.assertFalse(
+            any(command[:3] == ["gh", "pr", "create"] for command in commands)
+        )
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[:2], ("pull_request", 7))
+        self.assertIn("pushed to this PR branch", post.call_args.args[2])
+
+    def test_pr_implementation_refuses_to_publish_from_another_branch(self):
+        route_data = {
+            "mode": "implement",
+            "target": "pull_request",
+            "number": 7,
+        }
+        details = {"headRefName": "feature/fix"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = Path(directory) / "result.md"
+            result_path.write_text("Fixed the validation.", encoding="utf-8")
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "GH_TOKEN": "publish-token",
+                        "RESULT_FILE": str(result_path),
+                    },
+                    clear=True,
+                ),
+                patch("opencode_github.read_event", return_value={}),
+                patch("opencode_github.pull_request_details", return_value=details),
+                patch(
+                    "opencode_github.subprocess.run",
+                    return_value=type(
+                        "Result",
+                        (),
+                        {"returncode": 0, "stdout": "other-branch", "stderr": ""},
+                    )(),
+                ) as run,
+                patch("opencode_github.post_body") as post,
+                self.assertRaisesRegex(RuntimeError, "original PR branch"),
+            ):
+                publish_implementation()
+
+        run.assert_called_once_with(
+            ["git", "branch", "--show-current"],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        post.assert_not_called()
 
 
 if __name__ == "__main__":
