@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.9.1...v0.10.0) (2026-12-18)
+
+
+### Features
+
+* **opencode:** enable PR comment commands ([#19](https://github.com/realw98/ai-for-developers-project-387/issues/19)) ([475db6a](https://github.com/realw98/ai-for-developers-project-387/commit/475db6abc83827de4b7b108875040fba7990ca54))
+* **opencode:** split automatic issue triage workflow ([#21](https://github.com/realw98/ai-for-developers-project-387/issues/21)) ([c219e8f](https://github.com/realw98/ai-for-developers-project-387/commit/c219e8f9d11da194f9655c6de8d2e615149f87e9))
+
 ## [0.9.1](https://github.com/realw98/ai-for-developers-project-387/compare/v0.9.0...v0.9.1) (2026-12-18)
 
 
