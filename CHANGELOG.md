@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/realw98/ai-for-developers-project-387/compare/v0.9.0...v0.9.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **opencode:** apply triage labels immediately ([26b32f4](https://github.com/realw98/ai-for-developers-project-387/commit/26b32f4e013b9c35dd2db6ecf7902ed3a8888c62))
+
 ## [0.9.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.8.1...v0.9.0) (2026-12-15)
 
 
