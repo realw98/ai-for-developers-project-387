@@ -21,6 +21,7 @@ from opencode_github import (
     route_event,
     write_context,
 )
+from opencode_github import main as main_command
 from opencode_github import route as route_command
 
 
@@ -109,6 +110,521 @@ class ParseCommandTests(unittest.TestCase):
 
     def test_non_command_comment_is_ignored(self):
         self.assertIsNone(parse_command("Please use /oc review on this later"))
+
+    def test_command_must_start_at_first_character(self):
+        self.assertIsNone(parse_command("  /oc ask Explain the booking flow"))
+
+
+class BudgetAdmissionTests(unittest.TestCase):
+    repository_owner = "repository-owner"
+
+    def run_budget_check(
+        self,
+        runs,
+        *,
+        event=None,
+        event_name="issue_comment",
+        run_id="900",
+        run_attempt="1",
+        api_error=None,
+        attempt_error=None,
+        attempt_details=None,
+        total_count=None,
+    ):
+        attempt_details = attempt_details or {}
+        if total_count is None:
+            total_count = len(runs)
+        if event is None:
+            event = {
+                "issue": {
+                    "number": 7,
+                    "pull_request": {"url": "https://api.github.com/repos/a/b/pulls/7"},
+                },
+                "comment": {
+                    "id": 701,
+                    "body": "/oc ask Explain the booking flow",
+                    "user": {"login": self.repository_owner, "type": "User"},
+                },
+            }
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "github-output"
+
+            def github_response(args, **_kwargs):
+                if api_error is not None:
+                    raise api_error
+                if args[:2] == ["api", "--paginate"]:
+                    response_body = json.dumps(
+                        [{"total_count": total_count, "workflow_runs": runs}]
+                    )
+                elif args[0] == "api" and "/attempts/" in args[1]:
+                    if attempt_error is not None:
+                        raise attempt_error
+                    run_path, attempt_text = args[1].rsplit("/attempts/", maxsplit=1)
+                    run_id_text = run_path.rsplit("/", maxsplit=1)[1]
+                    attempt_number = int(attempt_text)
+                    details = attempt_details.get(
+                        (run_id_text, attempt_number),
+                        {
+                            "id": int(run_id_text),
+                            "run_attempt": attempt_number,
+                            "run_started_at": (
+                                f"2026-01-01T00:00:{attempt_number:02d}Z"
+                            ),
+                        },
+                    )
+                    response_body = json.dumps(details)
+                else:
+                    self.fail(f"Unexpected gh call: {args}")
+                return subprocess.CompletedProcess(
+                    args=["gh", *args],
+                    returncode=0,
+                    stdout=response_body,
+                    stderr="",
+                )
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_EVENT_NAME": event_name,
+                        "GITHUB_REPOSITORY": "repository-owner/repository",
+                        "GITHUB_RUN_ID": run_id,
+                        "GITHUB_RUN_ATTEMPT": run_attempt,
+                        "GITHUB_OUTPUT": str(output_path),
+                    },
+                ),
+                patch("opencode_github.read_event", return_value=event),
+                patch("opencode_github.gh", side_effect=github_response) as github,
+                patch("sys.argv", ["opencode_github.py", "budget-check"]),
+            ):
+                main_command()
+
+            return dict(
+                line.split("=", maxsplit=1)
+                for line in output_path.read_text(encoding="utf-8").splitlines()
+            ), github
+
+    def test_budget_allows_the_fifth_matching_action_attempt(self):
+        marker = "oc-budget-v1:pr:7:comment:"
+        runs = [
+            {
+                "id": 900,
+                "run_attempt": 1,
+                "display_title": f"{marker}701",
+                "event": "issue_comment",
+                "conclusion": None,
+            },
+            {
+                "id": 899,
+                "run_attempt": 4,
+                "display_title": f"{marker}700",
+                "event": "issue_comment",
+                "conclusion": "failure",
+            },
+        ]
+
+        outputs, github = self.run_budget_check(runs)
+
+        self.assertEqual(outputs["allowed"], "true")
+        self.assertEqual(outputs["reason"], "")
+        self.assertEqual(outputs["attempts"], "5")
+        self.assertEqual(outputs["last_allowed_run_id"], "900")
+        self.assertEqual(outputs["last_allowed_attempt"], "1")
+        github.assert_called_once()
+
+    def test_budget_denies_the_sixth_matching_action_attempt(self):
+        marker = "oc-budget-v1:pr:7:comment:"
+        runs = [
+            {
+                "id": 900,
+                "run_attempt": 1,
+                "display_title": f"{marker}701",
+                "event": "issue_comment",
+                "created_at": "2026-01-02T00:00:00Z",
+                "run_started_at": "2026-01-02T00:00:06Z",
+            },
+            {
+                "id": 899,
+                "run_attempt": 5,
+                "display_title": f"{marker}700",
+                "event": "issue_comment",
+                "created_at": "2026-01-01T00:00:00Z",
+                "run_started_at": "2026-01-01T00:00:05Z",
+                "conclusion": "cancelled",
+            },
+        ]
+
+        outputs, _github = self.run_budget_check(runs)
+
+        self.assertEqual(outputs["allowed"], "false")
+        self.assertEqual(outputs["reason"], "limit_exhausted")
+        self.assertEqual(outputs["attempts"], "6")
+        self.assertEqual(outputs["last_allowed_run_id"], "899")
+        self.assertEqual(outputs["last_allowed_attempt"], "5")
+
+    def test_budget_is_scoped_to_pr_and_marker(self):
+        runs = [
+            {
+                "id": 900,
+                "run_attempt": 1,
+                "display_title": "oc-budget-v1:pr:7:comment:701",
+                "event": "issue_comment",
+            },
+            {
+                "id": 899,
+                "run_attempt": 5,
+                "display_title": "oc-budget-v1:pr:17:comment:700",
+                "event": "issue_comment",
+            },
+            {
+                "id": 898,
+                "run_attempt": 5,
+                "display_title": "OpenCode (outside PR budget)",
+                "event": "issue_comment",
+            },
+        ]
+
+        outputs, _github = self.run_budget_check(runs)
+
+        self.assertEqual(outputs["allowed"], "true")
+        self.assertEqual(outputs["attempts"], "1")
+
+    def test_issue_agent_runs_do_not_consume_a_pr_budget(self):
+        event = {
+            "issue": {"number": 7},
+            "comment": {
+                "id": 701,
+                "body": "/oc ask Explain the booking flow",
+                "user": {"login": self.repository_owner, "type": "User"},
+            },
+        }
+
+        outputs, github = self.run_budget_check(
+            [], event=event, event_name="issue_comment"
+        )
+
+        self.assertEqual(outputs["allowed"], "true")
+        self.assertEqual(outputs["attempts"], "0")
+        github.assert_not_called()
+
+    def test_non_owner_and_non_prefix_comments_do_not_query_actions_history(self):
+        comment_events = [
+            {
+                "body": "/oc ask Explain the booking flow",
+                "user": {"login": "another-user", "type": "User"},
+            },
+            {
+                "body": "Please use /oc ask on this",
+                "user": {
+                    "login": self.repository_owner,
+                    "type": "User",
+                },
+            },
+            {
+                "body": "/oc ask Explain the booking flow",
+                "user": {
+                    "login": self.repository_owner,
+                    "type": "Bot",
+                },
+            },
+        ]
+
+        for comment in comment_events:
+            with self.subTest(comment=comment):
+                event = {
+                    "issue": {
+                        "number": 7,
+                        "pull_request": {
+                            "url": "https://api.github.com/repos/a/b/pulls/7"
+                        },
+                    },
+                    "comment": {"id": 701, **comment},
+                }
+
+                outputs, github = self.run_budget_check([], event=event)
+
+                self.assertEqual(outputs["allowed"], "true")
+                self.assertEqual(outputs["attempts"], "0")
+                github.assert_not_called()
+
+    def test_budget_fails_closed_when_current_attempt_is_missing(self):
+        runs = [
+            {
+                "id": 899,
+                "run_attempt": 1,
+                "display_title": "oc-budget-v1:pr:7:comment:700",
+                "event": "issue_comment",
+            }
+        ]
+
+        outputs, _github = self.run_budget_check(runs)
+
+        self.assertEqual(outputs["allowed"], "false")
+        self.assertEqual(outputs["reason"], "budget_check_failed")
+        self.assertEqual(outputs["attempts"], "")
+
+    def test_budget_fails_closed_when_history_is_incomplete(self):
+        runs = [
+            {
+                "id": 900,
+                "run_attempt": 1,
+                "display_title": "oc-budget-v1:pr:7:comment:701",
+                "event": "issue_comment",
+            }
+        ]
+
+        outputs, _github = self.run_budget_check(runs, total_count=2)
+
+        self.assertEqual(outputs["allowed"], "false")
+        self.assertEqual(outputs["reason"], "budget_check_failed")
+        self.assertEqual(outputs["attempts"], "")
+
+    def test_budget_fails_closed_when_actions_history_cannot_be_read(self):
+        outputs, _github = self.run_budget_check(
+            [],
+            api_error=subprocess.CalledProcessError(returncode=1, cmd=["gh", "api"]),
+        )
+
+        self.assertEqual(outputs["allowed"], "false")
+        self.assertEqual(outputs["reason"], "budget_check_failed")
+        self.assertEqual(outputs["attempts"], "")
+
+    def test_budget_counts_each_rerun_attempt(self):
+        runs = [
+            {
+                "id": 900,
+                "run_attempt": 2,
+                "display_title": "oc-budget-v1:pr:7:comment:701",
+                "event": "issue_comment",
+            },
+            {
+                "id": 899,
+                "run_attempt": 3,
+                "display_title": "oc-budget-v1:pr:7:comment:700",
+                "event": "issue_comment",
+            },
+        ]
+
+        outputs, _github = self.run_budget_check(runs, run_attempt="2")
+
+        self.assertEqual(outputs["allowed"], "true")
+        self.assertEqual(outputs["attempts"], "5")
+
+    def test_last_allowed_log_link_tracks_interleaved_reruns(self):
+        runs = [
+            {
+                "id": 900,
+                "run_attempt": 3,
+                "display_title": "oc-budget-v1:pr:7:comment:701",
+                "event": "issue_comment",
+                "created_at": "2026-01-01T00:00:01Z",
+                "run_started_at": "2026-01-01T00:00:05Z",
+            },
+            {
+                "id": 899,
+                "run_attempt": 3,
+                "display_title": "oc-budget-v1:pr:7:comment:700",
+                "event": "issue_comment",
+                "created_at": "2026-01-01T00:00:00Z",
+                "run_started_at": "2026-01-01T00:00:04Z",
+            },
+        ]
+        attempt_details = {
+            ("899", 1): {
+                "id": 899,
+                "run_attempt": 1,
+                "run_started_at": "2026-01-01T00:00:00Z",
+            },
+            ("899", 2): {
+                "id": 899,
+                "run_attempt": 2,
+                "run_started_at": "2026-01-01T00:00:02Z",
+            },
+            ("900", 2): {
+                "id": 900,
+                "run_attempt": 2,
+                "run_started_at": "2026-01-01T00:00:03Z",
+            },
+            ("900", 1): {
+                "id": 900,
+                "run_attempt": 1,
+                "run_started_at": "2026-01-01T00:00:01Z",
+            },
+        }
+
+        outputs, _github = self.run_budget_check(
+            runs,
+            run_attempt="3",
+            attempt_details=attempt_details,
+        )
+
+        self.assertEqual(outputs["allowed"], "false")
+        self.assertEqual(outputs["attempts"], "6")
+        self.assertEqual(outputs["last_allowed_run_id"], "899")
+        self.assertEqual(outputs["last_allowed_attempt"], "3")
+
+    def test_missing_last_attempt_metadata_fails_closed(self):
+        runs = [
+            {
+                "id": run_id,
+                "run_attempt": 1,
+                "display_title": (
+                    "oc-budget-v1:pr:7:comment:701"
+                    if run_id == 900
+                    else f"oc-budget-v1:pr:7:comment:{run_id}"
+                ),
+                "event": "issue_comment",
+            }
+            for run_id in range(895, 901)
+        ]
+
+        outputs, _github = self.run_budget_check(
+            runs,
+            attempt_error=subprocess.CalledProcessError(
+                returncode=1, cmd=["gh", "api"]
+            ),
+        )
+
+        self.assertEqual(outputs["allowed"], "false")
+        self.assertEqual(outputs["reason"], "budget_check_failed")
+        self.assertEqual(outputs["attempts"], "6")
+        self.assertEqual(outputs["last_allowed_run_id"], "")
+        self.assertEqual(outputs["last_allowed_attempt"], "")
+
+    def test_attempt_detail_api_failure_fails_closed_instead_of_wrong_link(self):
+        runs = [
+            {
+                "id": 900,
+                "run_attempt": 1,
+                "display_title": "oc-budget-v1:pr:7:comment:701",
+                "event": "issue_comment",
+                "created_at": "2026-01-02T00:00:00Z",
+                "run_started_at": "2026-01-02T00:00:06Z",
+            },
+            {
+                "id": 899,
+                "run_attempt": 5,
+                "display_title": "oc-budget-v1:pr:7:comment:700",
+                "event": "issue_comment",
+                "created_at": "2026-01-01T00:00:00Z",
+                "run_started_at": "2026-01-01T00:00:05Z",
+            },
+        ]
+
+        outputs, _github = self.run_budget_check(
+            runs,
+            attempt_error=subprocess.CalledProcessError(
+                returncode=1, cmd=["gh", "api"]
+            ),
+        )
+
+        self.assertEqual(outputs["allowed"], "false")
+        self.assertEqual(outputs["reason"], "budget_check_failed")
+        self.assertEqual(outputs["attempts"], "6")
+        self.assertEqual(outputs["last_allowed_run_id"], "")
+        self.assertEqual(outputs["last_allowed_attempt"], "")
+
+    def test_attempt_detail_requires_attempt_specific_start_time(self):
+        runs = [
+            {
+                "id": 900,
+                "run_attempt": 1,
+                "display_title": "oc-budget-v1:pr:7:comment:701",
+                "event": "issue_comment",
+                "run_started_at": "2026-01-02T00:00:06Z",
+            },
+            {
+                "id": 899,
+                "run_attempt": 5,
+                "display_title": "oc-budget-v1:pr:7:comment:700",
+                "event": "issue_comment",
+                "run_started_at": "2026-01-01T00:00:05Z",
+            },
+        ]
+        attempt_details = {
+            ("899", attempt): {
+                "id": 899,
+                "run_attempt": attempt,
+                "created_at": f"2026-01-01T00:00:0{attempt}Z",
+            }
+            for attempt in range(1, 5)
+        }
+
+        outputs, _github = self.run_budget_check(
+            runs,
+            attempt_details=attempt_details,
+        )
+
+        self.assertEqual(outputs["allowed"], "false")
+        self.assertEqual(outputs["reason"], "budget_check_failed")
+        self.assertEqual(outputs["attempts"], "6")
+
+
+class BudgetReportTests(unittest.TestCase):
+    def test_exhaustion_report_includes_head_sha_and_both_attempt_logs(self):
+        event = {
+            "issue": {
+                "number": 7,
+                "pull_request": {"url": "https://api.github.com/repos/a/b/pulls/7"},
+            },
+            "comment": {
+                "id": 701,
+                "body": "/oc ask Explain the booking flow",
+                "user": {"login": "repository-owner", "type": "User"},
+            },
+        }
+        calls = []
+
+        def gh_response(args, **_kwargs):
+            calls.append(args)
+            if args[:2] == ["pr", "view"]:
+                return subprocess.CompletedProcess(
+                    args=["gh", *args],
+                    returncode=0,
+                    stdout="current-head-sha\n",
+                    stderr="",
+                )
+            if args[:2] == ["pr", "comment"]:
+                return subprocess.CompletedProcess(
+                    args=["gh", *args], returncode=0, stdout="", stderr=""
+                )
+            self.fail(f"Unexpected gh call: {args}")
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "GITHUB_EVENT_NAME": "issue_comment",
+                    "GITHUB_REPOSITORY": "repository-owner/repository",
+                    "GITHUB_SERVER_URL": "https://github.com",
+                    "GITHUB_RUN_ID": "900",
+                    "GITHUB_RUN_ATTEMPT": "1",
+                    "BUDGET_REASON": "limit_exhausted",
+                    "BUDGET_ATTEMPTS": "6",
+                    "BUDGET_LAST_RUN_ID": "899",
+                    "BUDGET_LAST_ATTEMPT": "5",
+                },
+            ),
+            patch("opencode_github.read_event", return_value=event),
+            patch("opencode_github.gh", side_effect=gh_response),
+            patch("sys.argv", ["opencode_github.py", "budget-report"]),
+        ):
+            main_command()
+
+        self.assertEqual(calls[0][:2], ["pr", "view"])
+        self.assertEqual(calls[1][:2], ["pr", "comment"])
+        body = calls[1][calls[1].index("--body") + 1]
+        self.assertIn("Статус: нужен человек", body)
+        self.assertIn("`limit_exhausted`", body)
+        self.assertIn("`current-head-sha`", body)
+        self.assertIn(
+            "https://github.com/repository-owner/repository/actions/runs/899?attempt=5",
+            body,
+        )
+        self.assertIn(
+            "https://github.com/repository-owner/repository/actions/runs/900?attempt=1",
+            body,
+        )
 
 
 class RouteEventTests(unittest.TestCase):
@@ -982,6 +1498,20 @@ class TriageCompletionTests(unittest.TestCase):
 class GitHubCommandTests(unittest.TestCase):
     @patch.dict(
         os.environ,
+        {"GITHUB_REPOSITORY": "owner/repo"},
+        clear=True,
+    )
+    @patch("opencode_github.subprocess.run")
+    def test_gh_api_endpoint_does_not_get_an_unsupported_repo_flag(self, run):
+        gh(["api", "repos/owner/repo/actions/runs"])
+
+        self.assertEqual(
+            run.call_args.args[0],
+            ["gh", "api", "repos/owner/repo/actions/runs"],
+        )
+
+    @patch.dict(
+        os.environ,
         {
             "GITHUB_REPOSITORY": "owner/repo",
             "GH_TOKEN": "publish-token",
@@ -1341,6 +1871,7 @@ class AskWorkflowTests(unittest.TestCase):
     def test_ask_job_keeps_its_documented_token_scopes(self):
         ask = self.job("ask")
 
+        self.assertIn("actions: read", ask)
         self.assertIn("issues: write", ask)
         self.assertIn("pull-requests: write", ask)
 
@@ -1376,11 +1907,74 @@ class ImplementationWorkflowTests(unittest.TestCase):
             self.workflow(),
         )
 
+    def test_pr_budget_run_name_requires_owner_prefix_and_pr_target(self):
+        run_name = (
+            self.workflow()
+            .split("run-name:", maxsplit=1)[1]
+            .split("\non:", maxsplit=1)[0]
+        )
+
+        self.assertIn("github.event.issue.pull_request", run_name)
+        self.assertIn("github.event_name == 'pull_request_review_comment'", run_name)
+        self.assertIn(
+            "github.event.comment.user.login == github.repository_owner", run_name
+        )
+        self.assertIn("github.event.comment.user.type != 'Bot'", run_name)
+        self.assertIn("startsWith(github.event.comment.body, '/oc')", run_name)
+        self.assertIn("startsWith(github.event.comment.body, '/opencode')", run_name)
+        self.assertIn("oc-budget-v1:pr:{0}:comment:{1}", run_name)
+
+    def test_admission_job_reads_history_and_checks_the_current_run(self):
+        budget = self.job("budget")
+
+        self.assertIn("actions: read", budget)
+        self.assertIn("python3 .github/scripts/opencode_github.py budget-check", budget)
+        self.assertIn("outputs:", budget)
+
+    def test_all_model_jobs_wait_for_budget_and_recheck_before_invocation(self):
+        model_steps = {
+            "ask": "Run read-only agent",
+            "triage": "Classify issue",
+            "review": "Review without write access",
+            "implement": "Run implementation agent",
+            "full": "Run the full owner-authorized agent",
+        }
+        for job_name, step_name in model_steps.items():
+            with self.subTest(job=job_name):
+                job = self.job(job_name)
+                self.assertIn("needs: [route, budget]", job)
+                self.assertIn("actions: read", job)
+                budget_check = self.step(job, "Recheck PR budget before model")
+                agent = self.step(job, step_name)
+                self.assertLess(job.index(budget_check), job.index(agent))
+                self.assertIn("steps.pr-budget.outputs.allowed == 'true'", agent)
+
+    def test_budget_report_comments_on_exhaustion_without_running_a_model(self):
+        report = self.job("budget-report")
+
+        self.assertIn(
+            "needs: [route, budget, ask, triage, review, implement, full]",
+            report,
+        )
+        self.assertIn("BUDGET_REASON:", report)
+        self.assertIn("budget-report", report)
+        self.assertIn("pull-requests: write", report)
+
+    def test_help_job_uses_admission_gate_without_worker_recheck(self):
+        help_job = self.job("reply-help")
+        reply = self.step(help_job, "Reply with command guidance")
+
+        self.assertIn("needs: [route, budget]", help_job)
+        self.assertNotIn("actions: read", help_job)
+        self.assertNotIn("Recheck PR budget before help", help_job)
+        self.assertNotIn("steps.pr-budget.outputs.allowed", reply)
+
     def test_implementation_agent_gets_only_a_read_scoped_github_token(self):
         job = self.job("implement")
         agent = self.step(job, "Run implementation agent")
 
         self.assertIn("contents: read", job)
+        self.assertIn("actions: read", job)
         self.assertIn("issues: read", job)
         self.assertIn("pull-requests: read", job)
         self.assertNotIn("contents: write", job)
@@ -1463,7 +2057,8 @@ class ImplementationWorkflowTests(unittest.TestCase):
             snapshot,
         )
         self.assertIn(
-            "if: ${{ failure() && needs.route.outputs.inline == 'true' }}",
+            "if: ${{ failure() && needs.route.outputs.inline == 'true' && "
+            "steps.pr-budget.outputs.allowed == 'true' }}",
             failure,
         )
         self.assertIn("GH_TOKEN: ${{ github.token }}", failure)

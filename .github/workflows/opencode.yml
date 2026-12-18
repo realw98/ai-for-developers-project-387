@@ -1,4 +1,23 @@
 name: OpenCode
+run-name: >-
+  ${{ (
+    (
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request) ||
+      github.event_name == 'pull_request_review_comment'
+    ) &&
+    github.event.comment.user.login == github.repository_owner &&
+    github.event.comment.user.type != 'Bot' &&
+    !endsWith(github.event.comment.user.login, '[bot]') &&
+    (
+      startsWith(github.event.comment.body, '/oc') ||
+      startsWith(github.event.comment.body, '/opencode')
+    ) &&
+    format(
+      'oc-budget-v1:pr:{0}:comment:{1}',
+      github.event.issue.number || github.event.pull_request.number,
+      github.event.comment.id
+    )
+    || 'OpenCode (outside PR budget)') }}
 
 on:
   # route_event checks comment authorship and PR authorship before write jobs.
@@ -35,9 +54,39 @@ jobs:
         id: route
         run: python3 .github/scripts/opencode_github.py route
 
+  budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      allowed: ${{ steps.budget.outputs.allowed }}
+      reason: ${{ steps.budget.outputs.reason }}
+      attempts: ${{ steps.budget.outputs.attempts }}
+      last_allowed_run_id: ${{ steps.budget.outputs.last_allowed_run_id }}
+      last_allowed_attempt: ${{ steps.budget.outputs.last_allowed_attempt }}
+    steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Check PR budget in Actions history
+        id: budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/opencode_github.py budget-check
+
   reply-help:
-    needs: route
-    if: ${{ needs.route.outputs.mode == 'help' || needs.route.outputs.mode == 'blocked' }}
+    needs: [route, budget]
+    if: >-
+      ${{
+        always() &&
+        (needs.budget.outputs.allowed == 'true' || needs.budget.result == 'skipped') &&
+        (needs.route.outputs.mode == 'help' || needs.route.outputs.mode == 'blocked')
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -58,12 +107,25 @@ jobs:
         run: python3 .github/scripts/opencode_github.py help
 
   ask:
-    needs: route
-    if: ${{ needs.route.outputs.mode == 'ask' }}
+    needs: [route, budget]
+    if: >-
+      ${{
+        always() &&
+        (needs.budget.outputs.allowed == 'true' || needs.budget.result == 'skipped') &&
+        needs.route.outputs.mode == 'ask'
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      budget_allowed: ${{ steps.pr-budget.outputs.allowed }}
+      budget_reason: ${{ steps.pr-budget.outputs.reason }}
+      budget_attempts: ${{ steps.pr-budget.outputs.attempts }}
+      budget_last_allowed_run_id: ${{ steps.pr-budget.outputs.last_allowed_run_id }}
+      budget_last_allowed_attempt: ${{ steps.pr-budget.outputs.last_allowed_attempt }}
+      budget_check_outcome: ${{ steps.pr-budget.outcome }}
     permissions:
       contents: read
+      actions: read
       issues: write
       pull-requests: write
     steps:
@@ -85,7 +147,15 @@ jobs:
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
         run: python3 .github/scripts/opencode_github.py context
 
+      - name: Recheck PR budget before model
+        id: pr-budget
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/opencode_github.py budget-check
+
       - name: Run read-only agent
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
@@ -101,6 +171,7 @@ jobs:
         run: python3 .github/scripts/opencode_github.py run
 
       - name: Post the response
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
@@ -108,12 +179,25 @@ jobs:
         run: python3 .github/scripts/opencode_github.py post
 
   triage:
-    needs: route
-    if: ${{ needs.route.outputs.mode == 'triage' }}
+    needs: [route, budget]
+    if: >-
+      ${{
+        always() &&
+        (needs.budget.outputs.allowed == 'true' || needs.budget.result == 'skipped') &&
+        needs.route.outputs.mode == 'triage'
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      budget_allowed: ${{ steps.pr-budget.outputs.allowed }}
+      budget_reason: ${{ steps.pr-budget.outputs.reason }}
+      budget_attempts: ${{ steps.pr-budget.outputs.attempts }}
+      budget_last_allowed_run_id: ${{ steps.pr-budget.outputs.last_allowed_run_id }}
+      budget_last_allowed_attempt: ${{ steps.pr-budget.outputs.last_allowed_attempt }}
+      budget_check_outcome: ${{ steps.pr-budget.outcome }}
     permissions:
       contents: read
+      actions: read
       issues: write
     steps:
       - name: Check out repository
@@ -132,8 +216,16 @@ jobs:
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
         run: python3 .github/scripts/opencode_github.py context
 
+      - name: Recheck PR budget before model
+        id: pr-budget
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/opencode_github.py budget-check
+
       - name: Classify issue
         id: classify
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
@@ -151,6 +243,7 @@ jobs:
         run: python3 .github/scripts/opencode_github.py triage-failure
 
       - name: Apply triage labels and post optional comment
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
@@ -158,12 +251,25 @@ jobs:
         run: python3 .github/scripts/opencode_github.py triage
 
   review:
-    needs: route
-    if: ${{ needs.route.outputs.mode == 'review' }}
+    needs: [route, budget]
+    if: >-
+      ${{
+        always() &&
+        (needs.budget.outputs.allowed == 'true' || needs.budget.result == 'skipped') &&
+        needs.route.outputs.mode == 'review'
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      budget_allowed: ${{ steps.pr-budget.outputs.allowed }}
+      budget_reason: ${{ steps.pr-budget.outputs.reason }}
+      budget_attempts: ${{ steps.pr-budget.outputs.attempts }}
+      budget_last_allowed_run_id: ${{ steps.pr-budget.outputs.last_allowed_run_id }}
+      budget_last_allowed_attempt: ${{ steps.pr-budget.outputs.last_allowed_attempt }}
+      budget_check_outcome: ${{ steps.pr-budget.outcome }}
     permissions:
       contents: read
+      actions: read
       issues: write
       pull-requests: write
     steps:
@@ -184,7 +290,15 @@ jobs:
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
         run: python3 .github/scripts/opencode_github.py context
 
+      - name: Recheck PR budget before model
+        id: pr-budget
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/opencode_github.py budget-check
+
       - name: Review without write access
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
@@ -195,6 +309,7 @@ jobs:
         run: python3 .github/scripts/opencode_github.py run
 
       - name: Post review
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
@@ -202,12 +317,25 @@ jobs:
         run: python3 .github/scripts/opencode_github.py post
 
   implement:
-    needs: route
-    if: ${{ needs.route.outputs.mode == 'implement' || needs.route.outputs.mode == 'implement-spec' }}
+    needs: [route, budget]
+    if: >-
+      ${{
+        always() &&
+        (needs.budget.outputs.allowed == 'true' || needs.budget.result == 'skipped') &&
+        (needs.route.outputs.mode == 'implement' || needs.route.outputs.mode == 'implement-spec')
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      budget_allowed: ${{ steps.pr-budget.outputs.allowed }}
+      budget_reason: ${{ steps.pr-budget.outputs.reason }}
+      budget_attempts: ${{ steps.pr-budget.outputs.attempts }}
+      budget_last_allowed_run_id: ${{ steps.pr-budget.outputs.last_allowed_run_id }}
+      budget_last_allowed_attempt: ${{ steps.pr-budget.outputs.last_allowed_attempt }}
+      budget_check_outcome: ${{ steps.pr-budget.outcome }}
     permissions:
       contents: read
+      actions: read
       issues: read
       pull-requests: read
     steps:
@@ -254,7 +382,15 @@ jobs:
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
         run: python3 "$RUNNER_TEMP/opencode_github.py" context
 
+      - name: Recheck PR budget before model
+        id: pr-budget
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$RUNNER_TEMP/opencode_github.py" budget-check
+
       - name: Run implementation agent
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_CONFIG: ${{ runner.temp }}/opencode-ci.json
@@ -268,6 +404,7 @@ jobs:
 
       - name: Detect code changes
         id: changes
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           ROUTE_DATA: ${{ needs.route.outputs.data }}
         run: python3 "$RUNNER_TEMP/opencode_github.py" detect-changes
@@ -277,6 +414,7 @@ jobs:
         run: make check
 
       - name: Publish branch and PR
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           GH_TOKEN: ${{ secrets.OPENCODE_PUBLISH_TOKEN }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
@@ -314,12 +452,25 @@ jobs:
         run: python3 .github/scripts/opencode_github.py execution-failure
 
   full:
-    needs: route
-    if: ${{ needs.route.outputs.mode == 'full' }}
+    needs: [route, budget]
+    if: >-
+      ${{
+        always() &&
+        (needs.budget.outputs.allowed == 'true' || needs.budget.result == 'skipped') &&
+        needs.route.outputs.mode == 'full'
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      budget_allowed: ${{ steps.pr-budget.outputs.allowed }}
+      budget_reason: ${{ steps.pr-budget.outputs.reason }}
+      budget_attempts: ${{ steps.pr-budget.outputs.attempts }}
+      budget_last_allowed_run_id: ${{ steps.pr-budget.outputs.last_allowed_run_id }}
+      budget_last_allowed_attempt: ${{ steps.pr-budget.outputs.last_allowed_attempt }}
+      budget_check_outcome: ${{ steps.pr-budget.outcome }}
     permissions:
       contents: write
+      actions: read
       issues: write
       pull-requests: write
     steps:
@@ -356,7 +507,15 @@ jobs:
           CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
         run: python3 .github/scripts/opencode_github.py context
 
+      - name: Recheck PR budget before model
+        id: pr-budget
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/opencode_github.py budget-check
+
       - name: Run the full owner-authorized agent
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
@@ -371,17 +530,85 @@ jobs:
 
       - name: Detect code changes
         id: changes
+        if: steps.pr-budget.outputs.allowed == 'true'
         env:
           ROUTE_DATA: ${{ needs.route.outputs.data }}
         run: python3 .github/scripts/opencode_github.py detect-changes
 
       - name: Run project quality gates
-        if: ${{ steps.changes.outputs.changed == 'true' }}
+        if: ${{ steps.pr-budget.outputs.allowed == 'true' && steps.changes.outputs.changed == 'true' }}
         run: make check
 
       - name: Report full-mode failure
-        if: ${{ failure() && needs.route.outputs.inline == 'true' }}
+        if: ${{ failure() && needs.route.outputs.inline == 'true' && steps.pr-budget.outputs.allowed == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           ROUTE_DATA: ${{ needs.route.outputs.data }}
         run: python3 "$RUNNER_TEMP/opencode_github.py" execution-failure
+
+  budget-report:
+    needs: [route, budget, ask, triage, review, implement, full]
+    if: >-
+      ${{
+        always() &&
+        (
+          needs.budget.result == 'failure' ||
+          needs.budget.outputs.allowed == 'false' ||
+          needs.ask.outputs.budget_allowed == 'false' ||
+          needs.triage.outputs.budget_allowed == 'false' ||
+          needs.review.outputs.budget_allowed == 'false' ||
+          needs.implement.outputs.budget_allowed == 'false' ||
+          needs.full.outputs.budget_allowed == 'false' ||
+          needs.ask.outputs.budget_check_outcome == 'failure' ||
+          needs.triage.outputs.budget_check_outcome == 'failure' ||
+          needs.review.outputs.budget_check_outcome == 'failure' ||
+          needs.implement.outputs.budget_check_outcome == 'failure' ||
+          needs.full.outputs.budget_check_outcome == 'failure'
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Report PR budget refusal
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUDGET_REASON: >-
+            ${{ needs.budget.outputs.reason ||
+                needs.ask.outputs.budget_reason ||
+                needs.triage.outputs.budget_reason ||
+                needs.review.outputs.budget_reason ||
+                needs.implement.outputs.budget_reason ||
+                needs.full.outputs.budget_reason ||
+                'budget_check_failed' }}
+          BUDGET_ATTEMPTS: >-
+            ${{ needs.budget.outputs.attempts ||
+                needs.ask.outputs.budget_attempts ||
+                needs.triage.outputs.budget_attempts ||
+                needs.review.outputs.budget_attempts ||
+                needs.implement.outputs.budget_attempts ||
+                needs.full.outputs.budget_attempts }}
+          BUDGET_LAST_RUN_ID: >-
+            ${{ needs.budget.outputs.last_allowed_run_id ||
+                needs.ask.outputs.budget_last_allowed_run_id ||
+                needs.triage.outputs.budget_last_allowed_run_id ||
+                needs.review.outputs.budget_last_allowed_run_id ||
+                needs.implement.outputs.budget_last_allowed_run_id ||
+                needs.full.outputs.budget_last_allowed_run_id }}
+          BUDGET_LAST_ATTEMPT: >-
+            ${{ needs.budget.outputs.last_allowed_attempt ||
+                needs.ask.outputs.budget_last_allowed_attempt ||
+                needs.triage.outputs.budget_last_allowed_attempt ||
+                needs.review.outputs.budget_last_allowed_attempt ||
+                needs.implement.outputs.budget_last_allowed_attempt ||
+                needs.full.outputs.budget_last_allowed_attempt }}
+        run: python3 .github/scripts/opencode_github.py budget-report

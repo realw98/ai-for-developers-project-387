@@ -55,6 +55,30 @@ fixed point and diff target to review against. A bare `/oc`, `/oc ask`, or
 `/oc full` without a request also receives usage guidance. Without a mode
 keyword, the read-only `ask` agent is used.
 
+## PR agent budget
+
+Each PR has a separate limit of five OpenCode Actions attempts. The workflow
+marks owner-authored PR comments and inline review comments whose body starts
+with `/oc` or `/opencode` in the Actions `run-name`, then sums `run_attempt` for
+matching runs in `opencode.yml`. The current attempt is included; failures,
+cancellations, and reruns count, and attempts beyond five stop before a model
+call. A workflow rechecks immediately before invoking the model so rerunning a
+job cannot bypass admission.
+
+The marker is based on the exact repository owner and command prefix, not on
+the final route decision. Thus help, malformed commands, and PR-blocked modes
+with a recognized prefix can consume an attempt even when no model runs. The
+command alias must begin at the first character; leading whitespace is not
+accepted. Issue-targeted agent runs are outside the PR budget.
+
+Budget history starts when this policy is deployed; older unmarked runs are
+not backfilled. If Actions history cannot be read completely, the workflow
+fails closed with reason `budget_check_failed` and does not call the model.
+The guarantee depends on retained Actions history; deleted or expired runs
+cannot be recovered. An exhausted budget produces a PR comment with status
+“нужен человек”, reason `limit_exhausted`, the current PR head SHA, and links
+to the last admitted and refused run attempts.
+
 Inline review comments accept `/oc ask`, `/oc full`, and `/oc implement`, as
 well as a plain `/oc <request>` prompt (which defaults to `ask`). The commenter
 must be the repository owner; `ask` can run on a PR by any author, while
@@ -109,12 +133,14 @@ arbitrary shell commands, other executables, and all file edits. Every other
 tool and action keeps the deny-all baseline.
 
 The OpenCode step receives `GITHUB_TOKEN` (the job token, which has
-`issues: write` and `pull-requests: write`) and `GH_REPO` pointing at the
-current repository, but never `OPENCODE_PUBLISH_TOKEN`. `gh` commands therefore
-target the current repository by default and can read issues and pull requests
-beyond the current thread. Read-only behaviour is enforced by the command
-allowlist, not by the token's scope, so it is best-effort: the token itself
-could perform GitHub writes if a command escaped the pattern rules.
+`issues: write`, `pull-requests: write`, and `actions: read`) and `GH_REPO`
+pointing at the current repository, but never `OPENCODE_PUBLISH_TOKEN`.
+`actions: read` is needed to recheck the PR budget immediately before a model
+call, including on reruns. `gh` commands therefore target the current
+repository by default and can read issues and pull requests beyond the current
+thread. Read-only behaviour is enforced by the command allowlist, not by the
+token's scope, so it is best-effort: the token itself could perform GitHub
+writes if a command escaped the pattern rules.
 
 Known dangerous arguments are denied by additional pattern rules: Git output
 flags that write files (`--output`), external diff and text conversion
@@ -150,9 +176,12 @@ In the prepared issue/PR context, the workflow keeps the last 50 conversation
 comments instead of 30. Pagination and total context size control are out of
 scope.
 
-The `implement` agent can run read-only `gh` queries for issue/spec and PR
-research in both issue and PR mode. Its job token is limited to `contents`,
-`issues`, and `pull requests` read access. The publication token is used by
+The `implement` agent can run the documented read-only `gh` queries for
+issue/spec and PR research in both issue and PR mode. Its job token also has
+`actions: read` for the trusted budget recheck; because that same read-scoped
+token is passed through `GH_TOKEN`, the agent process can technically access
+Actions history too. Its instructions limit GitHub research to issues/specs and
+PRs; this is not a token-level restriction. The publication token is used by
 trusted workflow steps for the PR-branch write preflight and later publication;
 it is never passed to the agent. For PR implementation, the workflow snapshots
 its controller and OpenCode config from the trusted default branch before
@@ -174,21 +203,26 @@ automatically. Inline execution-failure notices use a separate job with
 
 The agents have different authority:
 
-- `triage` and `review` do not receive GitHub credentials. Workflow steps
-  perform their limited comments and label operations.
+- `triage` and `review` agents do not receive GitHub credentials. A trusted
+  budget-check step in their jobs uses the read-only `actions` permission;
+  workflow steps perform their limited comments and label operations.
 - `ask` receives `GITHUB_TOKEN` and `GH_REPO` so its allowlisted read-only
-  `git`/`gh` commands can work; it never receives `OPENCODE_PUBLISH_TOKEN`.
+  `git`/`gh` commands can work; the token includes `actions: read` for the
+  trusted budget step, while its command allowlist does not expose Actions
+  history queries. It never receives `OPENCODE_PUBLISH_TOKEN`.
   Workflow steps still post its comment. Its read-only behaviour is a
   best-effort command allowlist, not a token restriction; see
   "Read-only shell access for `ask`".
 - `implement` receives a read-scoped `GITHUB_TOKEN` through `GH_TOKEN` for
-  read-only `gh` queries. The workflow adapter uses `OPENCODE_PUBLISH_TOKEN`
+  read-only `gh` queries, including `actions: read` for budget enforcement.
+  The workflow adapter uses `OPENCODE_PUBLISH_TOKEN`
   for branch preflight, publication, and completion comments. Issue mode
   publishes a new branch and PR; PR mode pushes commits to the original PR
   branch after checks pass. `implement-spec` receives no GitHub credential and
   remains issue-only.
 - `full` works independently. It receives both `GITHUB_TOKEN` for its
-  owner-authorized GitHub operations and `OPENCODE_PUBLISH_TOKEN` for publishing.
+  owner-authorized GitHub operations and `actions: read` budget checks, and
+  `OPENCODE_PUBLISH_TOKEN` for publishing.
   It commits, pushes, creates the PR, and posts its success comment itself; no
   post-run success publication adapter runs for this mode. For push and PR
   creation, its instructions require a command-scoped `GH_TOKEN` set to
