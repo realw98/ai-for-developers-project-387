@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.12.0...v0.13.0) (2026-12-18)
+
+
+### Features
+
+* **opencode:** close source issues from implement PRs ([#27](https://github.com/realw98/ai-for-developers-project-387/issues/27)) ([#30](https://github.com/realw98/ai-for-developers-project-387/issues/30)) ([8ab43e5](https://github.com/realw98/ai-for-developers-project-387/commit/8ab43e543f72d634bfd0e2f230d75cf16f0e18b5))
+
 ## [0.12.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.11.0...v0.12.0) (2026-12-18)
 
 
