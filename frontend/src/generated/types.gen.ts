@@ -159,6 +159,19 @@ export type OwnerBooking = {
   timeZone: string;
 };
 
+export type OwnerBookings = {
+  /**
+   * Upcoming bookings matching the active filters, sorted by start time.
+   */
+  bookings: Array<OwnerBooking>;
+  /**
+   * Meeting types with at least one upcoming booking, removed ones included,
+   * sorted by name. Built before filtering, so the active filters never
+   * change the options.
+   */
+  meetingTypes: Array<OwnerMeetingType>;
+};
+
 export type OwnerMeetingType = {
   id: number;
   /**
@@ -304,15 +317,37 @@ export type GetMeetingTypeAvailabilityResponse = GetMeetingTypeAvailabilityRespo
 export type ListOwnerBookingsData = {
   body?: never;
   path?: never;
-  query?: never;
+  query?: {
+    /**
+     * Partial, case-insensitive match against the guest display name, never the email.
+     * Surrounding whitespace is trimmed; a value that is empty after trimming keeps every upcoming booking.
+     */
+    guestName?: string;
+    /**
+     * Keeps only upcoming bookings of the meeting type with this ID; combined
+     * with ``guestName`` both filters must match. An unknown ID yields no
+     * bookings; a blank value keeps every upcoming booking; a value that is
+     * not a positive integer is rejected with a validation error.
+     */
+    meetingTypeId?: number;
+  };
   url: '/owner/bookings';
 };
+
+export type ListOwnerBookingsErrors = {
+  /**
+   * The server could not understand the request due to invalid syntax.
+   */
+  400: MeetingTypeValidationError;
+};
+
+export type ListOwnerBookingsError = ListOwnerBookingsErrors[keyof ListOwnerBookingsErrors];
 
 export type ListOwnerBookingsResponses = {
   /**
    * The request has succeeded.
    */
-  200: Array<OwnerBooking>;
+  200: OwnerBookings;
 };
 
 export type ListOwnerBookingsResponse = ListOwnerBookingsResponses[keyof ListOwnerBookingsResponses];
