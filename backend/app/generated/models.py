@@ -197,3 +197,14 @@ class CreateMeetingTypeRequest(BaseModel):
         ..., description='Input is trimmed before validation.'
     )
     durationMinutes: MeetingDurationMinutes
+
+
+class OwnerBookings(BaseModel):
+    bookings: list[OwnerBooking] = Field(
+        ...,
+        description='Upcoming bookings matching the active filters, sorted by start time.',
+    )
+    meetingTypes: list[OwnerMeetingType] = Field(
+        ...,
+        description='Meeting types with at least one upcoming booking, removed ones included,\nsorted by name. Built before filtering, so the active filters never\nchange the options.',
+    )

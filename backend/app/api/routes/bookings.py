@@ -1,3 +1,4 @@
+import re
 import sqlite3
 import time
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ from app.generated.models import (
     MeetingTypeNotFoundError,
     MeetingTypeValidationError,
     OwnerBooking,
+    OwnerBookings,
 )
 from app.models import Booking, MeetingType
 from app.models.booking import OVERLAP_ABORT_MESSAGE
@@ -25,6 +27,7 @@ from app.scheduling import (
     local_today,
     work_slots,
 )
+from app.serializers import serialize_meeting_type
 
 bookings_bp = Blueprint("bookings", __name__)
 
@@ -37,6 +40,9 @@ TEMPORARILY_UNAVAILABLE_MESSAGE = (
 )
 SLOT_NOT_IN_WINDOW_MESSAGE = "Выберите слот внутри окна записи."
 SLOT_NOT_ON_GRID_MESSAGE = "Выберите точное время начала слота из предложенных."
+MEETING_TYPE_ID_MESSAGE = "Идентификатор типа встречи должен быть целым числом не меньше 1."
+
+MEETING_TYPE_ID_PATTERN = re.compile(r"\d+")
 
 # The overlap invariant itself is enforced by the database trigger, so the
 # INSERT is the single atomic write that both checks and records the
@@ -237,11 +243,21 @@ def _not_found_response():
 
 @bookings_bp.get("/owner/bookings")
 def list_owner_bookings():
-    """Upcoming bookings of all meeting types, earliest start first.
+    """Upcoming bookings of all meeting types with filter options, earliest start first.
 
     A booking is upcoming while its start is not before the current
     moment; meetings already in progress or completed are excluded.
     Bookings of removed meeting types keep appearing until they start.
+
+    ``guestName`` optionally keeps only bookings whose guest display
+    name contains it: the parameter is trimmed, matched partially and
+    case-insensitively against the name only (never the email), and a
+    value that is empty after trimming keeps every upcoming booking.
+
+    The response also lists the meeting types represented among the
+    upcoming bookings — built before any filtering, so the options
+    never depend on the active filters and removed types with upcoming
+    meetings stay selectable.
     """
     session_factory = current_app.extensions["db_session_factory"]
     zone = get_calendar_zone()
@@ -255,18 +271,72 @@ def list_owner_bookings():
             .order_by(Booking.start)
         ).all()
 
-    body = [
-        OwnerBooking(
-            id=booking.id,
-            guestName=booking.guest_name,
-            guestEmail=booking.guest_email,
-            meetingTypeId=meeting_type.id,
-            meetingTypeName=meeting_type.name,
-            meetingTypeStatus=meeting_type.status,
-            start=booking.start.replace(tzinfo=UTC).astimezone(zone),
-            end=booking.end.replace(tzinfo=UTC).astimezone(zone),
-            timeZone=zone.key,
-        ).model_dump(mode="json")
-        for booking, meeting_type in rows
+    # The options cover every meeting type with at least one upcoming
+    # booking — removed types included, since their meetings stay in
+    # the agenda (ADR-0002). They are collected before the filters run
+    # so that filtering never shrinks the choice.
+    upcoming_types: dict[int, MeetingType] = {}
+    for _, meeting_type in rows:
+        upcoming_types.setdefault(meeting_type.id, meeting_type)
+    options = [
+        serialize_meeting_type(upcoming_types[type_id])
+        for type_id in sorted(
+            upcoming_types,
+            key=lambda type_id: (upcoming_types[type_id].name.lower(), type_id),
+        )
     ]
-    return jsonify(body), 200
+
+    guest_name_query = (request.args.get("guestName") or "").strip()
+    if guest_name_query:
+        # SQLite lower() is ASCII-only, so the case-insensitive match is
+        # folded in Python (the same reason MeetingType keeps name_key);
+        # this keeps Cyrillic guest names searchable.
+        needle = guest_name_query.lower()
+        rows = [
+            (booking, meeting_type)
+            for booking, meeting_type in rows
+            if needle in booking.guest_name.lower()
+        ]
+
+    raw_meeting_type_id = (request.args.get("meetingTypeId") or "").strip()
+    if raw_meeting_type_id:
+        # An unknown but well-formed ID simply matches no bookings; only
+        # a value that is not a positive integer is a client error, as
+        # the contract pins the identifier to @minValue(1).
+        if (
+            MEETING_TYPE_ID_PATTERN.fullmatch(raw_meeting_type_id) is None
+            or int(raw_meeting_type_id) < 1
+        ):
+            return _validation_body(
+                VALIDATION_MESSAGE,
+                [FieldError(field="meetingTypeId", message=MEETING_TYPE_ID_MESSAGE)],
+            )
+        meeting_type_id_query = int(raw_meeting_type_id)
+        rows = [
+            (booking, meeting_type)
+            for booking, meeting_type in rows
+            if meeting_type.id == meeting_type_id_query
+        ]
+
+    body = OwnerBookings(
+        bookings=[
+            _serialize_booking(booking, meeting_type, zone)
+            for booking, meeting_type in rows
+        ],
+        meetingTypes=options,
+    )
+    return jsonify(body.model_dump(mode="json")), 200
+
+
+def _serialize_booking(booking: Booking, meeting_type: MeetingType, zone) -> OwnerBooking:
+    return OwnerBooking(
+        id=booking.id,
+        guestName=booking.guest_name,
+        guestEmail=booking.guest_email,
+        meetingTypeId=meeting_type.id,
+        meetingTypeName=meeting_type.name,
+        meetingTypeStatus=meeting_type.status,
+        start=booking.start.replace(tzinfo=UTC).astimezone(zone),
+        end=booking.end.replace(tzinfo=UTC).astimezone(zone),
+        timeZone=zone.key,
+    )

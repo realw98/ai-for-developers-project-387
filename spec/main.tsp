@@ -213,6 +213,18 @@ model OwnerBooking {
   timeZone: string;
 }
 
+model OwnerBookings {
+  /** Upcoming bookings matching the active filters, sorted by start time. */
+  bookings: OwnerBooking[];
+
+  /**
+   * Meeting types with at least one upcoming booking, removed ones included,
+   * sorted by name. Built before filtering, so the active filters never
+   * change the options.
+   */
+  meetingTypes: OwnerMeetingType[];
+}
+
 @error
 model BookingConflictError {
   code: "SLOT_UNAVAILABLE";
@@ -309,14 +321,32 @@ op createBooking(@body request: CreateBookingRequest):
       @body error: BookingTemporarilyUnavailableError;
     };
 
-/** Excludes meetings whose start time is before now; sorted by start time. */
+/** Excludes meetings whose start time is before now; bookings are sorted by start time, and the type options cover all upcoming bookings before filtering. */
 @route("/owner/bookings")
 @summary("List upcoming bookings across all meeting types")
 @get
-op listOwnerBookings(): {
-  @statusCode statusCode: 200;
-  @body bookings: OwnerBooking[];
-};
+op listOwnerBookings(
+  /**
+   * Partial, case-insensitive match against the guest display name, never the email.
+   * Surrounding whitespace is trimmed; a value that is empty after trimming keeps every upcoming booking.
+   */
+  @query guestName?: string,
+  /**
+   * Keeps only upcoming bookings of the meeting type with this ID; combined
+   * with ``guestName`` both filters must match. An unknown ID yields no
+   * bookings; a blank value keeps every upcoming booking; a value that is
+   * not a positive integer is rejected with a validation error.
+   */
+  @query @minValue(1) meetingTypeId?: int32,
+):
+  | {
+      @statusCode statusCode: 200;
+      @body bookings: OwnerBookings;
+    }
+  | {
+      @statusCode statusCode: 400;
+      @body error: MeetingTypeValidationError;
+    };
 
 /** Slots exclude overlaps with existing meetings of any type. */
 @route("/meeting-types/{id}/availability")

@@ -1,34 +1,105 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 
 import { OwnerNav } from "@/components/owner-nav"
 import { Button } from "@/components/ui/button"
-import type { OwnerBooking } from "@/generated/types.gen"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import type { OwnerBooking, OwnerMeetingType } from "@/generated/types.gen"
 import { formatBookingDate } from "@/lib/booking-route-utils"
 import { formatSlotTime } from "@/lib/plain-date"
 import { listOwnerBookings } from "@/lib/api"
+import { useDebouncedValue } from "@/lib/use-debounced-value"
+
+const GUEST_NAME_DEBOUNCE_MS = 300
+const ALL_TYPES_LABEL = "Все типы"
 
 type LoadState = "loading" | "error" | "ready"
 
-export function OwnerBookingsPage() {
-  const [bookings, setBookings] = useState<OwnerBooking[]>([])
-  const [loadState, setLoadState] = useState<LoadState>("loading")
+type AppliedFilters = {
+  guestName: string
+  meetingTypeId: number | null
+}
 
-  const loadBookings = useCallback(async () => {
-    const { data, response } = await listOwnerBookings()
+const NO_FILTERS: AppliedFilters = { guestName: "", meetingTypeId: null }
+
+export function OwnerBookingsPage() {
+  const [guestName, setGuestName] = useState("")
+  const debouncedGuestName = useDebouncedValue(guestName, GUEST_NAME_DEBOUNCE_MS)
+  // The filters actually applied to requests — the single source of truth
+  // for what the list is filtered by. The debounce effect keeps
+  // guestName in sync with the typed input (trimmed, so whitespace-only
+  // input is no name filter at all — the same rule the server applies
+  // defensively), the select updates the type immediately, and the
+  // reset action writes both at once so a single action reloads the
+  // full list instead of waiting out the debounce with stale criteria.
+  const [appliedFilters, setAppliedFilters] = useState<AppliedFilters>(NO_FILTERS)
+  const [bookings, setBookings] = useState<OwnerBooking[]>([])
+  const [meetingTypes, setMeetingTypes] = useState<OwnerMeetingType[]>([])
+  const [loadState, setLoadState] = useState<LoadState>("loading")
+  // Only the latest request may apply its result: a slower stale response
+  // resolving after a newer one must never overwrite the fresher list.
+  const latestRequestIdRef = useRef(0)
+
+  useEffect(() => {
+    const trimmed = debouncedGuestName.trim()
+    setAppliedFilters((current) =>
+      current.guestName === trimmed ? current : { ...current, guestName: trimmed },
+    )
+  }, [debouncedGuestName])
+
+  const selectMeetingType = (value: number | null) => {
+    setAppliedFilters((current) =>
+      current.meetingTypeId === value ? current : { ...current, meetingTypeId: value },
+    )
+  }
+
+  const loadBookings = useCallback(async (filters: AppliedFilters) => {
+    const requestId = ++latestRequestIdRef.current
+    setLoadState("loading")
+    const query: { guestName?: string; meetingTypeId?: number } = {}
+    if (filters.guestName !== "") {
+      query.guestName = filters.guestName
+    }
+    if (filters.meetingTypeId !== null) {
+      query.meetingTypeId = filters.meetingTypeId
+    }
+    const { data, response } =
+      Object.keys(query).length > 0 ? await listOwnerBookings({ query }) : await listOwnerBookings()
 
     if (!response?.ok || data === undefined) {
-      setLoadState("error")
+      if (latestRequestIdRef.current === requestId) {
+        setLoadState("error")
+      }
       return
     }
 
-    setBookings(data)
+    if (latestRequestIdRef.current !== requestId) {
+      return
+    }
+
+    setBookings(data.bookings)
+    setMeetingTypes(data.meetingTypes)
     setLoadState("ready")
   }, [])
 
   useEffect(() => {
-    void loadBookings()
-  }, [loadBookings])
+    void loadBookings(appliedFilters)
+  }, [loadBookings, appliedFilters])
+
+  const filtersActive = appliedFilters.guestName !== "" || appliedFilters.meetingTypeId !== null
+
+  const resetFilters = () => {
+    setGuestName("")
+    setAppliedFilters((current) => (current === NO_FILTERS ? current : NO_FILTERS))
+  }
 
   return (
     <main className="min-h-screen w-full bg-[#f7f6f2] px-6 py-12 text-[#20251f] sm:px-10 lg:px-16">
@@ -51,6 +122,54 @@ export function OwnerBookingsPage() {
           Все забронированные встречи гостей — от ближайшей к дальней.
         </p>
 
+        <div className="mt-6 flex flex-wrap items-end gap-3">
+          <div className="min-w-0 flex-1 space-y-2">
+            <Label htmlFor="guest-name-search">Поиск по имени гостя</Label>
+            <Input
+              id="guest-name-search"
+              type="search"
+              placeholder="Начните вводить имя"
+              value={guestName}
+              onChange={(event) => setGuestName(event.target.value)}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="meeting-type-filter">Тип встречи</Label>
+            <Select
+              items={[
+                { value: null, label: ALL_TYPES_LABEL },
+                ...meetingTypes.map((type) => ({ value: type.id, label: type.name })),
+              ]}
+              value={appliedFilters.meetingTypeId}
+              onValueChange={(value) => selectMeetingType(value as number | null)}
+            >
+              <SelectTrigger id="meeting-type-filter" className="w-44">
+                <SelectValue placeholder={ALL_TYPES_LABEL} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={null}>{ALL_TYPES_LABEL}</SelectItem>
+                {meetingTypes.map((type) => (
+                  <SelectItem key={type.id} value={type.id}>
+                    <span>{type.name}</span>
+                    {type.status === "removed" && (
+                      <span className="rounded-full border border-[#e7e5df] px-2.5 py-0.5 text-xs font-medium text-[#8a8f85]">
+                        Тип удалён
+                      </span>
+                    )}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          {filtersActive && (
+            <Button variant="outline" onClick={resetFilters}>
+              Сбросить фильтры
+            </Button>
+          )}
+        </div>
+
         {loadState === "loading" && <BookingsSkeleton />}
 
         {loadState === "error" && (
@@ -61,8 +180,7 @@ export function OwnerBookingsPage() {
               variant="outline"
               className="mt-5"
               onClick={() => {
-                setLoadState("loading")
-                void loadBookings()
+                void loadBookings(appliedFilters)
               }}
             >
               Повторить
@@ -70,18 +188,32 @@ export function OwnerBookingsPage() {
           </section>
         )}
 
-        {loadState === "ready" && bookings.length === 0 && (
-          <section className="mt-8 rounded-2xl border border-[#d6d8d1] bg-white p-10 text-center">
-            <h2 className="text-lg font-semibold">Нет предстоящих встреч</h2>
-            <p className="mt-2 text-sm leading-6 text-[#666a62]">
-              Здесь появятся встречи, забронированные гостями.
-            </p>
-          </section>
+        {loadState === "ready" && bookings.length === 0 && meetingTypes.length === 0 && (
+          <EmptyState
+            title="Нет предстоящих встреч"
+            hint="Здесь появятся встречи, забронированные гостями."
+          />
+        )}
+
+        {loadState === "ready" && bookings.length === 0 && meetingTypes.length > 0 && (
+          <EmptyState
+            title="Ничего не найдено"
+            hint="По этим фильтрам предстоящих встреч нет. Сбросьте их, чтобы увидеть полный список."
+          />
         )}
 
         {loadState === "ready" && bookings.length > 0 && <BookingsAgenda bookings={bookings} />}
       </div>
     </main>
+  )
+}
+
+function EmptyState({ title, hint }: { title: string; hint: string }) {
+  return (
+    <section className="mt-8 rounded-2xl border border-[#d6d8d1] bg-white p-10 text-center">
+      <h2 className="text-lg font-semibold">{title}</h2>
+      <p className="mt-2 text-sm leading-6 text-[#666a62]">{hint}</p>
+    </section>
   )
 }
 
