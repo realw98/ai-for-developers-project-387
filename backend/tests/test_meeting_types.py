@@ -297,6 +297,9 @@ class TestRemoveMeetingType:
 
         bookings = client.get("/api/owner/bookings")
         assert bookings.status_code == 200
-        assert len(bookings.json) == 1
-        assert bookings.json[0]["meetingTypeName"] == "Звонок"
-        assert bookings.json[0]["meetingTypeStatus"] == "removed"
+        assert len(bookings.json["bookings"]) == 1
+        assert bookings.json["bookings"][0]["meetingTypeName"] == "Звонок"
+        assert bookings.json["bookings"][0]["meetingTypeStatus"] == "removed"
+        assert bookings.json["meetingTypes"] == [
+            {"id": meeting_type.id, "name": "Звонок", "status": "removed"}
+        ]

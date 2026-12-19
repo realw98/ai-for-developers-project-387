@@ -3,7 +3,7 @@ import { Link } from "react-router"
 
 import { OwnerNav } from "@/components/owner-nav"
 import { Button } from "@/components/ui/button"
-import type { OwnerBooking } from "@/generated/types.gen"
+import type { OwnerBooking, OwnerBookingMeetingType } from "@/generated/types.gen"
 import { formatBookingDate } from "@/lib/booking-route-utils"
 import { formatSlotTime } from "@/lib/plain-date"
 import { listOwnerBookings } from "@/lib/api"
@@ -12,23 +12,67 @@ type LoadState = "loading" | "error" | "ready"
 
 export function OwnerBookingsPage() {
   const [bookings, setBookings] = useState<OwnerBooking[]>([])
+  const [meetingTypes, setMeetingTypes] = useState<OwnerBookingMeetingType[]>([])
+  const [guestName, setGuestName] = useState("")
+  const [debouncedGuestName, setDebouncedGuestName] = useState("")
+  const [meetingTypeId, setMeetingTypeId] = useState("")
   const [loadState, setLoadState] = useState<LoadState>("loading")
+  const [retryCount, setRetryCount] = useState(0)
 
-  const loadBookings = useCallback(async () => {
-    const { data, response } = await listOwnerBookings()
+  const loadBookings = useCallback(async (name: string, typeId: string) => {
+    const { data, response } = await listOwnerBookings({
+      query: {
+        ...(name ? { guestName: name } : {}),
+        ...(typeId ? { meetingTypeId: Number(typeId) } : {}),
+      },
+    })
 
     if (!response?.ok || data === undefined) {
-      setLoadState("error")
-      return
+      return undefined
     }
 
-    setBookings(data)
-    setLoadState("ready")
+    return data
   }, [])
 
   useEffect(() => {
-    void loadBookings()
-  }, [loadBookings])
+    const trimmedGuestName = guestName.trim()
+    if (trimmedGuestName === debouncedGuestName) {
+      return
+    }
+
+    const timeout = window.setTimeout(() => {
+      setLoadState("loading")
+      setDebouncedGuestName(trimmedGuestName)
+    }, 300)
+    return () => window.clearTimeout(timeout)
+  }, [debouncedGuestName, guestName])
+
+  useEffect(() => {
+    let active = true
+    void loadBookings(debouncedGuestName, meetingTypeId).then((data) => {
+      if (active) {
+        if (data === undefined) {
+          setLoadState("error")
+          return
+        }
+        setBookings(data.bookings)
+        setMeetingTypes(data.meetingTypes)
+        setLoadState("ready")
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [debouncedGuestName, loadBookings, meetingTypeId, retryCount])
+
+  const filtersActive = guestName.trim() !== "" || meetingTypeId !== ""
+  const clearFilters = () => {
+    setLoadState("loading")
+    setGuestName("")
+    setDebouncedGuestName("")
+    setMeetingTypeId("")
+    setRetryCount((count) => count + 1)
+  }
 
   return (
     <main className="min-h-screen w-full bg-[#f7f6f2] px-6 py-12 text-[#20251f] sm:px-10 lg:px-16">
@@ -51,6 +95,48 @@ export function OwnerBookingsPage() {
           Все забронированные встречи гостей — от ближайшей к дальней.
         </p>
 
+        {meetingTypes.length > 0 && (
+          <section aria-label="Фильтры встреч" className="mt-8 grid gap-4 sm:grid-cols-2">
+            <label className="grid gap-2 text-sm font-medium">
+              Имя гостя
+              <input
+                className="h-10 rounded-md border border-[#d6d8d1] bg-white px-3 font-normal"
+                type="search"
+                value={guestName}
+                onChange={(event) => {
+                  setGuestName(event.target.value)
+                }}
+              />
+            </label>
+            <label className="grid gap-2 text-sm font-medium">
+              Тип встречи
+              <select
+                className="h-10 rounded-md border border-[#d6d8d1] bg-white px-3 font-normal"
+                value={meetingTypeId}
+                onChange={(event) => {
+                  setLoadState("loading")
+                  setMeetingTypeId(event.target.value)
+                }}
+              >
+                <option value="">Все типы встреч</option>
+                {meetingTypes.map((meetingType) => (
+                  <option key={meetingType.id} value={meetingType.id}>
+                    {meetingType.name}
+                    {meetingType.status === "removed" ? " (тип удалён)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {filtersActive && (
+              <div className="sm:col-span-2">
+                <Button variant="outline" onClick={clearFilters}>
+                  Очистить фильтры
+                </Button>
+              </div>
+            )}
+          </section>
+        )}
+
         {loadState === "loading" && <BookingsSkeleton />}
 
         {loadState === "error" && (
@@ -62,7 +148,7 @@ export function OwnerBookingsPage() {
               className="mt-5"
               onClick={() => {
                 setLoadState("loading")
-                void loadBookings()
+                setRetryCount((count) => count + 1)
               }}
             >
               Повторить
@@ -70,11 +156,20 @@ export function OwnerBookingsPage() {
           </section>
         )}
 
-        {loadState === "ready" && bookings.length === 0 && (
+        {loadState === "ready" && meetingTypes.length === 0 && (
           <section className="mt-8 rounded-2xl border border-[#d6d8d1] bg-white p-10 text-center">
             <h2 className="text-lg font-semibold">Нет предстоящих встреч</h2>
             <p className="mt-2 text-sm leading-6 text-[#666a62]">
               Здесь появятся встречи, забронированные гостями.
+            </p>
+          </section>
+        )}
+
+        {loadState === "ready" && meetingTypes.length > 0 && bookings.length === 0 && (
+          <section className="mt-8 rounded-2xl border border-[#d6d8d1] bg-white p-10 text-center">
+            <h2 className="text-lg font-semibold">Нет встреч по заданным фильтрам</h2>
+            <p className="mt-2 text-sm leading-6 text-[#666a62]">
+              Измените условия поиска или очистите фильтры.
             </p>
           </section>
         )}

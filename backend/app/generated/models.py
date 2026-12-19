@@ -169,6 +169,17 @@ class OwnerBooking(BaseModel):
     )
 
 
+class OwnerBookingMeetingType(BaseModel):
+    id: conint(ge=1)
+    name: constr(min_length=1, max_length=120)
+    status: MeetingTypeStatus
+
+
+class OwnerBookingsResponse(BaseModel):
+    bookings: list[OwnerBooking]
+    meetingTypes: list[OwnerBookingMeetingType]
+
+
 class OwnerMeetingType(BaseModel):
     id: conint(ge=1)
     name: constr(min_length=1, max_length=120) = Field(

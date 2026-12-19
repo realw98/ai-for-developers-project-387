@@ -159,6 +159,17 @@ export type OwnerBooking = {
   timeZone: string;
 };
 
+export type OwnerBookingMeetingType = {
+  id: number;
+  name: string;
+  status: MeetingTypeStatus;
+};
+
+export type OwnerBookingsResponse = {
+  bookings: Array<OwnerBooking>;
+  meetingTypes: Array<OwnerBookingMeetingType>;
+};
+
 export type OwnerMeetingType = {
   id: number;
   /**
@@ -304,7 +315,10 @@ export type GetMeetingTypeAvailabilityResponse = GetMeetingTypeAvailabilityRespo
 export type ListOwnerBookingsData = {
   body?: never;
   path?: never;
-  query?: never;
+  query?: {
+    guestName?: string;
+    meetingTypeId?: number;
+  };
   url: '/owner/bookings';
 };
 
@@ -312,7 +326,7 @@ export type ListOwnerBookingsResponses = {
   /**
    * The request has succeeded.
    */
-  200: Array<OwnerBooking>;
+  200: OwnerBookingsResponse;
 };
 
 export type ListOwnerBookingsResponse = ListOwnerBookingsResponses[keyof ListOwnerBookingsResponses];

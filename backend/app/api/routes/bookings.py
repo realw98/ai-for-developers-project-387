@@ -16,6 +16,8 @@ from app.generated.models import (
     MeetingTypeNotFoundError,
     MeetingTypeValidationError,
     OwnerBooking,
+    OwnerBookingMeetingType,
+    OwnerBookingsResponse,
 )
 from app.models import Booking, MeetingType
 from app.models.booking import OVERLAP_ABORT_MESSAGE
@@ -199,7 +201,10 @@ def _insert_booking(values: dict):
 
 
 def _is_busy(exc: OperationalError) -> bool:
-    return isinstance(exc.orig, sqlite3.OperationalError) and "locked" in str(exc.orig).lower()
+    return (
+        isinstance(exc.orig, sqlite3.OperationalError)
+        and "locked" in str(exc.orig).lower()
+    )
 
 
 def _field_errors(exc: ValidationError) -> list[FieldError]:
@@ -246,6 +251,12 @@ def list_owner_bookings():
     session_factory = current_app.extensions["db_session_factory"]
     zone = get_calendar_zone()
     now_utc = datetime.now(UTC).replace(tzinfo=None)
+    guest_name = request.args.get("guestName", "").strip().casefold()
+    raw_meeting_type_id = request.args.get("meetingTypeId")
+    try:
+        meeting_type_id = int(raw_meeting_type_id) if raw_meeting_type_id else None
+    except ValueError:
+        meeting_type_id = -1
 
     with session_factory() as session:
         rows = session.execute(
@@ -255,7 +266,21 @@ def list_owner_bookings():
             .order_by(Booking.start)
         ).all()
 
-    body = [
+    meeting_types_by_id = {
+        meeting_type.id: OwnerBookingMeetingType(
+            id=meeting_type.id,
+            name=meeting_type.name,
+            status=meeting_type.status,
+        )
+        for _, meeting_type in rows
+    }
+    filtered_rows = [
+        (booking, meeting_type)
+        for booking, meeting_type in rows
+        if (not guest_name or guest_name in booking.guest_name.casefold())
+        and (meeting_type_id is None or meeting_type.id == meeting_type_id)
+    ]
+    bookings = [
         OwnerBooking(
             id=booking.id,
             guestName=booking.guest_name,
@@ -267,6 +292,13 @@ def list_owner_bookings():
             end=booking.end.replace(tzinfo=UTC).astimezone(zone),
             timeZone=zone.key,
         ).model_dump(mode="json")
-        for booking, meeting_type in rows
+        for booking, meeting_type in filtered_rows
     ]
-    return jsonify(body), 200
+    response = OwnerBookingsResponse(
+        bookings=bookings,
+        meetingTypes=sorted(
+            meeting_types_by_id.values(),
+            key=lambda meeting_type: (meeting_type.name.casefold(), meeting_type.id),
+        ),
+    )
+    return jsonify(response.model_dump(mode="json")), 200

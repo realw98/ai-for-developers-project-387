@@ -213,6 +213,22 @@ model OwnerBooking {
   timeZone: string;
 }
 
+model OwnerBookingMeetingType {
+  @minValue(1)
+  id: int32;
+
+  @minLength(1)
+  @maxLength(120)
+  name: string;
+
+  status: MeetingTypeStatus;
+}
+
+model OwnerBookingsResponse {
+  bookings: OwnerBooking[];
+  meetingTypes: OwnerBookingMeetingType[];
+}
+
 @error
 model BookingConflictError {
   code: "SLOT_UNAVAILABLE";
@@ -309,13 +325,19 @@ op createBooking(@body request: CreateBookingRequest):
       @body error: BookingTemporarilyUnavailableError;
     };
 
-/** Excludes meetings whose start time is before now; sorted by start time. */
+/**
+ * Excludes meetings whose start time is before now; sorted by start time.
+ * Meeting-type options represent all upcoming bookings regardless of filters.
+ */
 @route("/owner/bookings")
 @summary("List upcoming bookings across all meeting types")
 @get
-op listOwnerBookings(): {
+op listOwnerBookings(
+  @query guestName?: string,
+  @query meetingTypeId?: int32,
+): {
   @statusCode statusCode: 200;
-  @body bookings: OwnerBooking[];
+  @body response: OwnerBookingsResponse;
 };
 
 /** Slots exclude overlaps with existing meetings of any type. */

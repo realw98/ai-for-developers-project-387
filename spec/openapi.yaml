@@ -129,17 +129,30 @@ paths:
     get:
       operationId: listOwnerBookings
       summary: List upcoming bookings across all meeting types
-      description: Excludes meetings whose start time is before now; sorted by start time.
-      parameters: []
+      description: |-
+        Excludes meetings whose start time is before now; sorted by start time.
+        Meeting-type options represent all upcoming bookings regardless of filters.
+      parameters:
+        - name: guestName
+          in: query
+          required: false
+          schema:
+            type: string
+          explode: false
+        - name: meetingTypeId
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+          explode: false
       responses:
         '200':
           description: The request has succeeded.
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/OwnerBooking'
+                $ref: '#/components/schemas/OwnerBookingsResponse'
   /owner/meeting-types:
     get:
       operationId: listOwnerMeetingTypes
@@ -498,6 +511,37 @@ components:
         timeZone:
           type: string
           description: IANA timezone identifier used by the owner's calendar.
+    OwnerBookingMeetingType:
+      type: object
+      required:
+        - id
+        - name
+        - status
+      properties:
+        id:
+          type: integer
+          format: int32
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        status:
+          $ref: '#/components/schemas/MeetingTypeStatus'
+    OwnerBookingsResponse:
+      type: object
+      required:
+        - bookings
+        - meetingTypes
+      properties:
+        bookings:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerBooking'
+        meetingTypes:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerBookingMeetingType'
     OwnerMeetingType:
       type: object
       required:
