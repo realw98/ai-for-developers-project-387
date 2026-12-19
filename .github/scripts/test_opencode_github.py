@@ -306,6 +306,33 @@ class BudgetAdmissionTests(unittest.TestCase):
         self.assertEqual(outputs["allowed"], "true")
         self.assertEqual(outputs["attempts"], "5")
 
+    def test_invalid_automatic_pr_event_does_not_enter_the_budget(self):
+        event = {
+            "action": "opened",
+            "repository": {
+                "full_name": "repository-owner/repository",
+                "owner": {"login": self.repository_owner},
+            },
+            "pull_request": {
+                "number": 7,
+                "draft": False,
+                "head": {
+                    "sha": "a" * 40,
+                    "repo": {"full_name": "repository-owner/repository"},
+                },
+                "base": {"sha": "invalid"},
+            },
+        }
+
+        outputs, _github = self.run_budget_check(
+            [],
+            event=event,
+            event_name="pull_request",
+        )
+
+        self.assertEqual(outputs["allowed"], "true")
+        self.assertEqual(outputs["attempts"], "0")
+
     def test_budget_denies_the_sixth_matching_action_attempt(self):
         marker = "oc-budget-v1:pr:7:comment:"
         runs = [

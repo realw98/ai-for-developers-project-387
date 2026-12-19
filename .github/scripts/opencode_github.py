@@ -44,6 +44,12 @@ COMMENT_CONTEXT_LIMIT = 50
 PR_AGENT_BUDGET = 5
 PR_BUDGET_RUN_NAME_PREFIX = "oc-budget-v1:pr:"
 PR_BUDGET_WORKFLOWS = ("opencode.yml", "auto-review.yml")
+AUTOMATIC_REVIEW_ACTIONS = {
+    "opened",
+    "synchronize",
+    "reopened",
+    "ready_for_review",
+}
 BUDGET_CHECK_ERRORS = (
     OSError,
     RuntimeError,
@@ -85,6 +91,40 @@ def parse_command(body: str) -> dict[str, Any] | None:
     }
 
 
+def automatic_review_target(event: dict[str, Any]) -> dict[str, Any] | None:
+    action = event.get("action")
+    pull_request = event.get("pull_request") or {}
+    repository = event.get("repository") or {}
+    head = pull_request.get("head") or {}
+    base = pull_request.get("base") or {}
+    head_repository = head.get("repo") or {}
+    number = pull_request.get("number")
+    head_sha = head.get("sha")
+    base_sha = base.get("sha")
+    repository_name = str(repository.get("full_name", ""))
+    head_repository_name = str(head_repository.get("full_name", ""))
+    if (
+        action not in AUTOMATIC_REVIEW_ACTIONS
+        or pull_request.get("draft") is True
+        or not repository_name
+        or repository_name.casefold() != head_repository_name.casefold()
+        or not isinstance(number, int)
+        or isinstance(number, bool)
+        or number < 1
+        or not isinstance(head_sha, str)
+        or re.fullmatch(r"[0-9a-f]{40}", head_sha, re.IGNORECASE) is None
+        or not isinstance(base_sha, str)
+        or re.fullmatch(r"[0-9a-f]{40}", base_sha, re.IGNORECASE) is None
+    ):
+        return None
+    return {
+        "number": number,
+        "action": action,
+        "head_sha": head_sha,
+        "base_sha": base_sha,
+    }
+
+
 def route_event(
     event_name: str,
     event: dict[str, Any],
@@ -119,40 +159,15 @@ def route_event(
         return {"mode": "ignore"}
 
     if event_name == "pull_request":
-        action = event.get("action")
-        pull_request = event.get("pull_request") or {}
-        repository = event.get("repository") or {}
-        head_repository = (pull_request.get("head") or {}).get("repo") or {}
-        base = pull_request.get("base") or {}
-        head = pull_request.get("head") or {}
-        number = pull_request.get("number")
-        head_sha = head.get("sha")
-        base_sha = base.get("sha")
-        repository_name = str(repository.get("full_name", ""))
-        head_repository_name = str(head_repository.get("full_name", ""))
-        if (
-            action not in {"opened", "synchronize", "reopened", "ready_for_review"}
-            or pull_request.get("draft") is True
-            or not repository_name
-            or repository_name.casefold() != head_repository_name.casefold()
-            or not isinstance(number, int)
-            or isinstance(number, bool)
-            or number < 1
-            or not isinstance(head_sha, str)
-            or re.fullmatch(r"[0-9a-f]{40}", head_sha, re.IGNORECASE) is None
-            or not isinstance(base_sha, str)
-            or re.fullmatch(r"[0-9a-f]{40}", base_sha, re.IGNORECASE) is None
-        ):
+        automatic_target = automatic_review_target(event)
+        if automatic_target is None:
             return {"mode": "ignore"}
         return {
             "mode": "review",
             "target": "pull_request",
-            "number": number,
-            "action": action,
             "prompt": "",
             "automatic": True,
-            "head_sha": head_sha,
-            "base_sha": base_sha,
+            **automatic_target,
         }
 
     if event.get("action") != "created":
@@ -317,28 +332,10 @@ def pr_budget_target(
     elif event_name == "pull_request_review_comment":
         number = (event.get("pull_request") or {}).get("number")
     elif event_name == "pull_request":
-        pull_request = event.get("pull_request") or {}
-        repository = event.get("repository") or {}
-        head = pull_request.get("head") or {}
-        head_repository = head.get("repo") or {}
-        number = pull_request.get("number")
-        head_sha = head.get("sha")
-        repository_name = str(repository.get("full_name", ""))
-        head_repository_name = str(head_repository.get("full_name", ""))
-        if (
-            event.get("action")
-            not in {"opened", "synchronize", "reopened", "ready_for_review"}
-            or pull_request.get("draft") is True
-            or not repository_name
-            or repository_name.casefold() != head_repository_name.casefold()
-            or not isinstance(number, int)
-            or isinstance(number, bool)
-            or number < 1
-            or not isinstance(head_sha, str)
-            or re.fullmatch(r"[0-9a-f]{40}", head_sha, re.IGNORECASE) is None
-        ):
+        automatic_target = automatic_review_target(event)
+        if automatic_target is None:
             return None
-        return number, f"auto:{head_sha}"
+        return automatic_target["number"], f"auto:{automatic_target['head_sha']}"
     else:
         return None
 
