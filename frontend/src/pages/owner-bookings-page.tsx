@@ -29,7 +29,9 @@ export function OwnerBookingsPage() {
   // The guest name actually applied to requests. It follows the
   // debounced input value, and the reset action also writes it directly
   // so that one action reloads the full list at once instead of
-  // waiting out the debounce with stale criteria.
+  // waiting out the debounce with stale criteria. The value is trimmed,
+  // so whitespace-only input is no name filter at all — the same rule
+  // the server applies defensively.
   const [searchedName, setSearchedName] = useState("")
   const [meetingTypeId, setMeetingTypeId] = useState<number | null>(null)
   const [bookings, setBookings] = useState<OwnerBooking[]>([])
@@ -40,7 +42,7 @@ export function OwnerBookingsPage() {
   const latestRequestIdRef = useRef(0)
 
   useEffect(() => {
-    setSearchedName(debouncedGuestName)
+    setSearchedName(debouncedGuestName.trim())
   }, [debouncedGuestName])
 
   const loadBookings = useCallback(async (searchedName: string, selectedTypeId: number | null) => {

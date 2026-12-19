@@ -452,6 +452,31 @@ describe("owner bookings page", () => {
     expect(screen.queryByText("Ничего не найдено")).not.toBeInTheDocument()
   })
 
+  it("treats a whitespace-only name as no name filter", async () => {
+    const user = userEvent.setup()
+    const fetchMock = stubFetch(() => jsonResponse(envelope({ bookings: [booking()] })))
+    renderPage()
+
+    expect(await screen.findByText("Иван Петров · ivan@example.com")).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Spaces alone never become an active filter or a request parameter.
+    await user.type(screen.getByLabelText("Поиск по имени гостя"), "   ")
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400))
+    })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("button", { name: "Сбросить фильтры" })).not.toBeInTheDocument()
+    expect(screen.getByText("Иван Петров · ivan@example.com")).toBeInTheDocument()
+
+    // A name surrounded by whitespace is sent trimmed.
+    await user.type(screen.getByLabelText("Поиск по имени гостя"), "  Анна  ")
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(requestParams(fetchMock, 1).get("guestName")).toBe("Анна")
+    expect(screen.getByRole("button", { name: "Сбросить фильтры" })).toBeInTheDocument()
+  })
+
   it("refetches with the guest name about 300ms after the last keystroke", async () => {
     vi.useFakeTimers()
     const fetchMock = vi.fn(async (input: Request) => {
