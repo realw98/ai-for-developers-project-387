@@ -334,13 +334,19 @@ op listOwnerBookings(
   /**
    * Keeps only upcoming bookings of the meeting type with this ID; combined
    * with ``guestName`` both filters must match. An unknown ID yields no
-   * bookings; a blank value keeps every upcoming booking.
+   * bookings; a blank value keeps every upcoming booking; a value that is
+   * not a positive integer is rejected with a validation error.
    */
   @query @minValue(1) meetingTypeId?: int32,
-): {
-  @statusCode statusCode: 200;
-  @body bookings: OwnerBookings;
-};
+):
+  | {
+      @statusCode statusCode: 200;
+      @body bookings: OwnerBookings;
+    }
+  | {
+      @statusCode statusCode: 400;
+      @body error: MeetingTypeValidationError;
+    };
 
 /** Slots exclude overlaps with existing meetings of any type. */
 @route("/meeting-types/{id}/availability")

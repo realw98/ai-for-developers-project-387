@@ -326,12 +326,22 @@ export type ListOwnerBookingsData = {
     /**
      * Keeps only upcoming bookings of the meeting type with this ID; combined
      * with ``guestName`` both filters must match. An unknown ID yields no
-     * bookings; a blank value keeps every upcoming booking.
+     * bookings; a blank value keeps every upcoming booking; a value that is
+     * not a positive integer is rejected with a validation error.
      */
     meetingTypeId?: number;
   };
   url: '/owner/bookings';
 };
+
+export type ListOwnerBookingsErrors = {
+  /**
+   * The server could not understand the request due to invalid syntax.
+   */
+  400: MeetingTypeValidationError;
+};
+
+export type ListOwnerBookingsError = ListOwnerBookingsErrors[keyof ListOwnerBookingsErrors];
 
 export type ListOwnerBookingsResponses = {
   /**
