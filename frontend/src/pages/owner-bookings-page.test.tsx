@@ -448,8 +448,18 @@ describe("owner bookings page", () => {
     await user.type(screen.getByLabelText("Поиск по имени гостя"), "Нет такого гостя")
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
 
+    // Zero bookings and zero options means the upcoming list itself is
+    // empty, so the plain no-bookings state stays even with an active
+    // filter instead of the "nothing matched" one.
     expect(screen.getByText("Нет предстоящих встреч")).toBeInTheDocument()
     expect(screen.queryByText("Ничего не найдено")).not.toBeInTheDocument()
+
+    // The reset stays reachable from this state and reloads the
+    // unfiltered list.
+    await user.click(screen.getByRole("button", { name: "Сбросить фильтры" }))
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(requestParams(fetchMock, 2).toString()).toBe("")
+    expect(await screen.findByText("Нет предстоящих встреч")).toBeInTheDocument()
   })
 
   it("treats a whitespace-only name as no name filter", async () => {
