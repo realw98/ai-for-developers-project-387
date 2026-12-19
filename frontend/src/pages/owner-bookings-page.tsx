@@ -174,26 +174,31 @@ export function OwnerBookingsPage() {
         )}
 
         {loadState === "ready" && bookings.length === 0 && meetingTypes.length === 0 && (
-          <section className="mt-8 rounded-2xl border border-[#d6d8d1] bg-white p-10 text-center">
-            <h2 className="text-lg font-semibold">Нет предстоящих встреч</h2>
-            <p className="mt-2 text-sm leading-6 text-[#666a62]">
-              Здесь появятся встречи, забронированные гостями.
-            </p>
-          </section>
+          <EmptyState
+            title="Нет предстоящих встреч"
+            hint="Здесь появятся встречи, забронированные гостями."
+          />
         )}
 
         {loadState === "ready" && bookings.length === 0 && meetingTypes.length > 0 && (
-          <section className="mt-8 rounded-2xl border border-[#d6d8d1] bg-white p-10 text-center">
-            <h2 className="text-lg font-semibold">Ничего не найдено</h2>
-            <p className="mt-2 text-sm leading-6 text-[#666a62]">
-              По этим фильтрам предстоящих встреч нет. Сбросьте их, чтобы увидеть полный список.
-            </p>
-          </section>
+          <EmptyState
+            title="Ничего не найдено"
+            hint="По этим фильтрам предстоящих встреч нет. Сбросьте их, чтобы увидеть полный список."
+          />
         )}
 
         {loadState === "ready" && bookings.length > 0 && <BookingsAgenda bookings={bookings} />}
       </div>
     </main>
+  )
+}
+
+function EmptyState({ title, hint }: { title: string; hint: string }) {
+  return (
+    <section className="mt-8 rounded-2xl border border-[#d6d8d1] bg-white p-10 text-center">
+      <h2 className="text-lg font-semibold">{title}</h2>
+      <p className="mt-2 text-sm leading-6 text-[#666a62]">{hint}</p>
+    </section>
   )
 }
 
