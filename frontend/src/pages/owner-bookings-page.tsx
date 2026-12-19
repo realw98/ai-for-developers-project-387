@@ -23,17 +23,24 @@ const ALL_TYPES_LABEL = "Все типы"
 
 type LoadState = "loading" | "error" | "ready"
 
+type AppliedFilters = {
+  guestName: string
+  meetingTypeId: number | null
+}
+
+const NO_FILTERS: AppliedFilters = { guestName: "", meetingTypeId: null }
+
 export function OwnerBookingsPage() {
   const [guestName, setGuestName] = useState("")
   const debouncedGuestName = useDebouncedValue(guestName, GUEST_NAME_DEBOUNCE_MS)
-  // The guest name actually applied to requests. It follows the
-  // debounced input value, and the reset action also writes it directly
-  // so that one action reloads the full list at once instead of
-  // waiting out the debounce with stale criteria. The value is trimmed,
-  // so whitespace-only input is no name filter at all — the same rule
-  // the server applies defensively.
-  const [searchedName, setSearchedName] = useState("")
-  const [meetingTypeId, setMeetingTypeId] = useState<number | null>(null)
+  // The filters actually applied to requests — the single source of truth
+  // for what the list is filtered by. The debounce effect keeps
+  // guestName in sync with the typed input (trimmed, so whitespace-only
+  // input is no name filter at all — the same rule the server applies
+  // defensively), the select updates the type immediately, and the
+  // reset action writes both at once so a single action reloads the
+  // full list instead of waiting out the debounce with stale criteria.
+  const [appliedFilters, setAppliedFilters] = useState<AppliedFilters>(NO_FILTERS)
   const [bookings, setBookings] = useState<OwnerBooking[]>([])
   const [meetingTypes, setMeetingTypes] = useState<OwnerMeetingType[]>([])
   const [loadState, setLoadState] = useState<LoadState>("loading")
@@ -42,18 +49,27 @@ export function OwnerBookingsPage() {
   const latestRequestIdRef = useRef(0)
 
   useEffect(() => {
-    setSearchedName(debouncedGuestName.trim())
+    const trimmed = debouncedGuestName.trim()
+    setAppliedFilters((current) =>
+      current.guestName === trimmed ? current : { ...current, guestName: trimmed },
+    )
   }, [debouncedGuestName])
 
-  const loadBookings = useCallback(async (searchedName: string, selectedTypeId: number | null) => {
+  const selectMeetingType = (value: number | null) => {
+    setAppliedFilters((current) =>
+      current.meetingTypeId === value ? current : { ...current, meetingTypeId: value },
+    )
+  }
+
+  const loadBookings = useCallback(async (filters: AppliedFilters) => {
     const requestId = ++latestRequestIdRef.current
     setLoadState("loading")
     const query: { guestName?: string; meetingTypeId?: number } = {}
-    if (searchedName !== "") {
-      query.guestName = searchedName
+    if (filters.guestName !== "") {
+      query.guestName = filters.guestName
     }
-    if (selectedTypeId !== null) {
-      query.meetingTypeId = selectedTypeId
+    if (filters.meetingTypeId !== null) {
+      query.meetingTypeId = filters.meetingTypeId
     }
     const { data, response } =
       Object.keys(query).length > 0 ? await listOwnerBookings({ query }) : await listOwnerBookings()
@@ -75,15 +91,14 @@ export function OwnerBookingsPage() {
   }, [])
 
   useEffect(() => {
-    void loadBookings(searchedName, meetingTypeId)
-  }, [loadBookings, searchedName, meetingTypeId])
+    void loadBookings(appliedFilters)
+  }, [loadBookings, appliedFilters])
 
-  const filtersActive = searchedName !== "" || meetingTypeId !== null
+  const filtersActive = appliedFilters.guestName !== "" || appliedFilters.meetingTypeId !== null
 
   const resetFilters = () => {
     setGuestName("")
-    setSearchedName("")
-    setMeetingTypeId(null)
+    setAppliedFilters((current) => (current === NO_FILTERS ? current : NO_FILTERS))
   }
 
   return (
@@ -126,8 +141,8 @@ export function OwnerBookingsPage() {
                 { value: null, label: ALL_TYPES_LABEL },
                 ...meetingTypes.map((type) => ({ value: type.id, label: type.name })),
               ]}
-              value={meetingTypeId}
-              onValueChange={(value) => setMeetingTypeId(value as number | null)}
+              value={appliedFilters.meetingTypeId}
+              onValueChange={(value) => selectMeetingType(value as number | null)}
             >
               <SelectTrigger id="meeting-type-filter" className="w-44">
                 <SelectValue placeholder={ALL_TYPES_LABEL} />
@@ -165,7 +180,7 @@ export function OwnerBookingsPage() {
               variant="outline"
               className="mt-5"
               onClick={() => {
-                void loadBookings(searchedName, meetingTypeId)
+                void loadBookings(appliedFilters)
               }}
             >
               Повторить
