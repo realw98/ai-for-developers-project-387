@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router"
 
@@ -47,6 +47,7 @@ describe("owner bookings page", () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
@@ -142,5 +143,66 @@ describe("owner bookings page", () => {
     await user.click(screen.getByRole("button", { name: "Повторить" }))
 
     expect(await screen.findByText("Знакомственный звонок")).toBeInTheDocument()
+  })
+
+  it("shows a guest name search input", async () => {
+    stubFetch(() => jsonResponse([]))
+    renderPage()
+
+    expect(screen.getByLabelText("Поиск по имени гостя")).toBeInTheDocument()
+    expect(await screen.findByText("Нет предстоящих встреч")).toBeInTheDocument()
+  })
+
+  it("refetches with the guest name about 300ms after the last keystroke", async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn(async (input: Request) => {
+      // The stub stands in for the server: a request without the
+      // guestName parameter returns the full list, a filtered one
+      // returns only the matching guest.
+      const url = new URL(input.url)
+      if (url.searchParams.get("guestName") === null) {
+        return jsonResponse([booking()])
+      }
+      return jsonResponse([booking({ guestName: "Анна Смирнова", guestEmail: "anna@example.com" })])
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    renderPage()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.getByText("Иван Петров · ivan@example.com")).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Keystrokes are simulated with fireEvent.change per character:
+    // awaiting userEvent under fake timers hangs, because
+    // @testing-library/react's asyncWrapper only drains its trailing
+    // setTimeout(0) through the jest global, which vitest does not
+    // provide.
+    const searchInput = screen.getByLabelText("Поиск по имени гостя")
+    for (const value of ["А", "Ан", "Анн", "Анна"]) {
+      fireEvent.change(searchInput, { target: { value } })
+    }
+
+    // Keystrokes alone do not fire a new request.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(299)
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const searchRequest = fetchMock.mock.calls[1][0] as Request
+    expect(new URL(searchRequest.url).searchParams.get("guestName")).toBe("Анна")
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.getByText("Анна Смирнова · anna@example.com")).toBeInTheDocument()
+    expect(screen.queryByText("Иван Петров · ivan@example.com")).not.toBeInTheDocument()
   })
 })

@@ -3,19 +3,30 @@ import { Link } from "react-router"
 
 import { OwnerNav } from "@/components/owner-nav"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import type { OwnerBooking } from "@/generated/types.gen"
 import { formatBookingDate } from "@/lib/booking-route-utils"
 import { formatSlotTime } from "@/lib/plain-date"
 import { listOwnerBookings } from "@/lib/api"
+import { useDebouncedValue } from "@/lib/use-debounced-value"
+
+const GUEST_NAME_DEBOUNCE_MS = 300
 
 type LoadState = "loading" | "error" | "ready"
 
 export function OwnerBookingsPage() {
+  const [guestName, setGuestName] = useState("")
+  const debouncedGuestName = useDebouncedValue(guestName, GUEST_NAME_DEBOUNCE_MS)
   const [bookings, setBookings] = useState<OwnerBooking[]>([])
   const [loadState, setLoadState] = useState<LoadState>("loading")
 
-  const loadBookings = useCallback(async () => {
-    const { data, response } = await listOwnerBookings()
+  const loadBookings = useCallback(async (searchedName: string) => {
+    setLoadState("loading")
+    const { data, response } =
+      searchedName === ""
+        ? await listOwnerBookings()
+        : await listOwnerBookings({ query: { guestName: searchedName } })
 
     if (!response?.ok || data === undefined) {
       setLoadState("error")
@@ -27,8 +38,8 @@ export function OwnerBookingsPage() {
   }, [])
 
   useEffect(() => {
-    void loadBookings()
-  }, [loadBookings])
+    void loadBookings(debouncedGuestName)
+  }, [loadBookings, debouncedGuestName])
 
   return (
     <main className="min-h-screen w-full bg-[#f7f6f2] px-6 py-12 text-[#20251f] sm:px-10 lg:px-16">
@@ -51,6 +62,17 @@ export function OwnerBookingsPage() {
           Все забронированные встречи гостей — от ближайшей к дальней.
         </p>
 
+        <div className="mt-6 space-y-2">
+          <Label htmlFor="guest-name-search">Поиск по имени гостя</Label>
+          <Input
+            id="guest-name-search"
+            type="search"
+            placeholder="Начните вводить имя"
+            value={guestName}
+            onChange={(event) => setGuestName(event.target.value)}
+          />
+        </div>
+
         {loadState === "loading" && <BookingsSkeleton />}
 
         {loadState === "error" && (
@@ -61,8 +83,7 @@ export function OwnerBookingsPage() {
               variant="outline"
               className="mt-5"
               onClick={() => {
-                setLoadState("loading")
-                void loadBookings()
+                void loadBookings(debouncedGuestName)
               }}
             >
               Повторить
