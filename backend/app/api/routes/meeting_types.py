@@ -9,10 +9,10 @@ from app.generated.models import (
     FieldError,
     MeetingTypeNotFoundError,
     MeetingTypeValidationError,
-    OwnerMeetingType,
     PublicMeetingType,
 )
 from app.models import MeetingType
+from app.serializers import serialize_meeting_type
 
 meeting_types_bp = Blueprint("meeting_types", __name__)
 
@@ -50,13 +50,7 @@ DEFAULT_FIELD_MESSAGES = {
 
 
 def _serialize_meeting_type(meeting_type: MeetingType) -> dict:
-    return OwnerMeetingType(
-        id=meeting_type.id,
-        name=meeting_type.name,
-        description=meeting_type.description,
-        durationMinutes=meeting_type.duration_minutes,
-        status=meeting_type.status,
-    ).model_dump(mode="json")
+    return serialize_meeting_type(meeting_type).model_dump(mode="json")
 
 
 def _field_errors(exc: ValidationError) -> list[FieldError]:

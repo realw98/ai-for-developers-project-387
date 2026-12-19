@@ -18,7 +18,6 @@ from app.generated.models import (
     MeetingTypeValidationError,
     OwnerBooking,
     OwnerBookings,
-    OwnerMeetingType,
 )
 from app.models import Booking, MeetingType
 from app.models.booking import OVERLAP_ABORT_MESSAGE
@@ -28,6 +27,7 @@ from app.scheduling import (
     local_today,
     work_slots,
 )
+from app.serializers import serialize_meeting_type
 
 bookings_bp = Blueprint("bookings", __name__)
 
@@ -279,7 +279,7 @@ def list_owner_bookings():
     for _, meeting_type in rows:
         upcoming_types.setdefault(meeting_type.id, meeting_type)
     options = [
-        _serialize_meeting_type(upcoming_types[type_id])
+        serialize_meeting_type(upcoming_types[type_id])
         for type_id in sorted(
             upcoming_types,
             key=lambda type_id: (upcoming_types[type_id].name.lower(), type_id),
@@ -339,14 +339,4 @@ def _serialize_booking(booking: Booking, meeting_type: MeetingType, zone) -> Own
         start=booking.start.replace(tzinfo=UTC).astimezone(zone),
         end=booking.end.replace(tzinfo=UTC).astimezone(zone),
         timeZone=zone.key,
-    )
-
-
-def _serialize_meeting_type(meeting_type: MeetingType) -> OwnerMeetingType:
-    return OwnerMeetingType(
-        id=meeting_type.id,
-        name=meeting_type.name,
-        description=meeting_type.description,
-        durationMinutes=meeting_type.duration_minutes,
-        status=meeting_type.status,
     )
