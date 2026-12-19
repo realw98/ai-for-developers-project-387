@@ -13,7 +13,7 @@
 | `make check-agent-config` (Agnix) | Проверяет корневой `AGENTS.md` в строгом режиме. | Временно добавили Markdown-ссылку без закрывающей скобки. Agnix выдал предупреждение о malformed link; `--strict` превратил его в отказ, код 2. |
 | `make check-vulnerabilities` (OSV-Scanner) | Сканирует `pnpm-lock.yaml` и `backend/uv.lock` на известные уязвимости зависимостей. Исключения и сроки пересмотра заданы в `osv-scanner.toml`. | В штатном `make check` проверка прошла с настроенными исключениями. В изолированной копии временно убрали файл исключений: Scanner обнаружил 24 уязвимости, команда завершилась с кодом 2. |
 | `make check-secrets` (Betterleaks) | Ищет секреты в Git-истории проекта. | Штатная проверка истории проекта прошла в `make check`. Для негативной пробы создали отдельный временный Git-репозиторий с тестовым GitHub-подобным токеном в коммите: Betterleaks нашёл утечку и завершился с кодом 1. Тестовый маркер не добавлялся в историю проекта. |
-| `make lint-workflows` (jactionlint) | Проверяет workflow-файлы `.yml` и `.yaml` в `.github/workflows/` в профиле `default`; защищённый `hexlet-check.yml` исключён. | Штатная проверка трёх workflow прошла. Временно добавленный workflow с незакрытым YAML-списком вызвал ошибку `yaml-syntax`; цель завершилась с кодом 2. Временный файл удалён. |
+| `make lint-workflows` (jactionlint) | Проверяет workflow-файлы `.yml` и `.yaml` в `.github/workflows/` в профиле `default`; защищённый `hexlet-check.yml` исключён. | Штатная проверка репозиторных workflow прошла. Временно добавленный workflow с незакрытым YAML-списком вызвал ошибку `yaml-syntax`; цель завершилась с кодом 2. Временный файл удалён. |
 | `make lint-frontend` (Oxlint) | Проверяет TypeScript/TSX-файлы frontend. | Временно добавили файл с синтаксической ошибкой TypeScript. Oxlint сообщил `Unexpected token`; команда завершилась с кодом 2. |
 | `make lint-backend` (Ruff) | Проверяет Python-код backend. | Временно добавили неиспользуемый `import os`. Ruff сообщил `F401`; команда завершилась с кодом 2. |
 | `make check-format-frontend` (Oxfmt) | Проверяет форматирование frontend без изменения файлов. | Временно добавили неотформатированный TypeScript-файл. Oxfmt сообщил `Format issues found`; команда завершилась с кодом 2. |
@@ -35,3 +35,12 @@
 завершила команду ошибкой; для подтверждения отказа использовали синтаксическую
 ошибку. Негативная проба OSV-Scanner проверяла известные зависимости проекта при
 временно отключённых исключениях, а не добавляла новую уязвимую зависимость.
+
+## PR E2E workflow
+
+Для `pull_request` `quality-gates.yml` запускает отдельный job на точном
+`github.event.pull_request.head.sha`, без секретов модели и с `contents: read`.
+Он сохраняет HTML-отчёт и Playwright traces как Actions artifacts на 14 дней,
+включая результаты успешного прогона и ошибки. PR E2E заменяет прежний E2E шаг
+в общем job, поэтому на pull request тесты не дублируются. Push и manual
+dispatch продолжают выполнять прежний E2E шаг.

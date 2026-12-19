@@ -491,7 +491,7 @@
     "review": {
       "description": "Read-only two-axis code review agent",
       "mode": "primary",
-      "system": "Explicitly load the code-review skill. Use the supplied fixed point and inspect the non-empty diff. For PRs, use the diff attached by the workflow and the PR base SHA; the working tree remains on the trusted default branch. Review without editing files, checking out PR code, running project code, or calling GitHub CLI/API. Use the review-standards and review-spec subagents, then report both axes separately.",
+      "system": "Explicitly load the code-review skill and read the repository-root REVIEW.md. Use the supplied fixed point and inspect the non-empty diff. For PRs, use the diff attached by the workflow and the PR base SHA; the working tree remains on the trusted default branch. Review without editing files, checking out PR code, running project code, or calling GitHub CLI/API. Use the review-standards and review-spec subagents, then report both axes separately.",
       "permissions": [
         {
           "action": "*",

@@ -1,0 +1,185 @@
+name: Automatic PR review
+# Accepted trade-off: pull_request workflows from internal PRs can access
+# OPENCODE_API_KEY. Forks are routed away from the model, but this is not the
+# trusted-workflow boundary used by the manual /oc review path.
+run-name: >-
+  ${{ (
+    github.event.pull_request.head.repo.full_name == github.repository &&
+    !github.event.pull_request.draft
+  ) &&
+  format(
+    'oc-budget-v1:pr:{0}:auto:{1}',
+    github.event.pull_request.number,
+    github.event.pull_request.head.sha
+  ) || 'Automatic PR review (outside PR budget)' }}
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: opencode-${{ github.event.issue.number || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      data: ${{ steps.route.outputs.data }}
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - name: Check out trusted workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Route the pull request
+        id: route
+        run: python3 .github/scripts/opencode_github.py route
+
+  budget:
+    needs: route
+    if: needs.route.outputs.mode == 'review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      allowed: ${{ steps.budget.outputs.allowed }}
+      reason: ${{ steps.budget.outputs.reason }}
+      attempts: ${{ steps.budget.outputs.attempts }}
+      last_allowed_run_id: ${{ steps.budget.outputs.last_allowed_run_id }}
+      last_allowed_attempt: ${{ steps.budget.outputs.last_allowed_attempt }}
+    steps:
+      - name: Check out trusted workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Check shared PR budget
+        id: budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/opencode_github.py budget-check
+
+  review:
+    needs: [route, budget]
+    if: >-
+      ${{
+        always() &&
+        needs.route.outputs.mode == 'review' &&
+        needs.budget.outputs.allowed == 'true'
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out trusted review context
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up OpenCode
+        uses: ./.github/actions/setup-opencode
+
+      - name: Build review context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+        run: python3 .github/scripts/opencode_github.py context
+
+      - name: Recheck shared PR budget before model
+        id: pr-budget
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/opencode_github.py budget-check
+
+      - name: Check PR head before model
+        id: pre-model-head
+        env:
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/opencode_github.py head-check
+
+      - name: Review without write access
+        if: >-
+          ${{
+            steps.pr-budget.outputs.allowed == 'true' &&
+            steps.pre-model-head.outputs.current == 'true'
+          }}
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_CONFIG: ${{ github.workspace }}/.github/opencode-ci.json
+          OPENCODE_CONFIG_CONTENT: '{"mcp":{"servers":{"render":{"disabled":true}}}}'
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          CONTEXT_FILE: ${{ runner.temp }}/opencode-context.md
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py run
+
+      - name: Check PR head before publishing
+        id: pre-publish-head
+        if: steps.pre-model-head.outputs.current == 'true' && steps.pr-budget.outputs.allowed == 'true'
+        env:
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/opencode_github.py head-check
+
+      - name: Update automatic review comment
+        if: >-
+          ${{
+            steps.pr-budget.outputs.allowed == 'true' &&
+            steps.pre-model-head.outputs.current == 'true' &&
+            steps.pre-publish-head.outputs.current == 'true' &&
+            steps.pre-publish-head.outcome == 'success'
+          }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 .github/scripts/opencode_github.py post-auto-review
+
+  budget-report:
+    needs: [route, budget]
+    if: >-
+      ${{
+        always() &&
+        needs.route.outputs.mode == 'review' &&
+        needs.budget.outputs.allowed == 'false'
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Check out trusted workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Report automatic review budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUDGET_REASON: ${{ needs.budget.outputs.reason }}
+          BUDGET_ATTEMPTS: ${{ needs.budget.outputs.attempts }}
+          BUDGET_LAST_RUN_ID: ${{ needs.budget.outputs.last_allowed_run_id }}
+          BUDGET_LAST_ATTEMPT: ${{ needs.budget.outputs.last_allowed_attempt }}
+        run: python3 .github/scripts/opencode_github.py budget-report
