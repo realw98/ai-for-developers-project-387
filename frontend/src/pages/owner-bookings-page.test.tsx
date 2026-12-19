@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router"
 
 import { client } from "@/generated/client.gen"
-import type { OwnerBooking } from "@/generated/types.gen"
+import type { OwnerBooking, OwnerMeetingType } from "@/generated/types.gen"
 import { OwnerBookingsPage } from "@/pages/owner-bookings-page"
 
 const jsonResponse = (body: unknown, status = 200) =>
@@ -26,11 +26,31 @@ const booking = (overrides: Partial<OwnerBooking> = {}): OwnerBooking => ({
   ...overrides,
 })
 
-function stubFetch(handler: () => Response) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => handler()),
-  )
+const meetingType = (overrides: Partial<OwnerMeetingType> = {}): OwnerMeetingType => ({
+  id: 1,
+  name: "Знакомственный звонок",
+  description: "Первая встреча для знакомства",
+  durationMinutes: 30,
+  status: "active",
+  ...overrides,
+})
+
+const envelope = (body: { bookings?: OwnerBooking[]; meetingTypes?: OwnerMeetingType[] } = {}) => ({
+  bookings: body.bookings ?? [],
+  meetingTypes: body.meetingTypes ?? [],
+})
+
+type RequestHandler = (options: { url: string }) => Response | Promise<Response>
+
+function stubFetch(handler: RequestHandler) {
+  const fetchMock = vi.fn(async (input: Request) => handler({ url: input.url }))
+  vi.stubGlobal("fetch", fetchMock)
+  return fetchMock
+}
+
+function requestParams(fetchMock: ReturnType<typeof vi.fn>, callIndex: number) {
+  const request = fetchMock.mock.calls[callIndex][0] as Request
+  return new URL(request.url).searchParams
 }
 
 function renderPage() {
@@ -58,7 +78,7 @@ describe("owner bookings page", () => {
     })
     const fetchMock = vi.fn(async () => {
       await gate
-      return jsonResponse([])
+      return jsonResponse(envelope())
     })
     vi.stubGlobal("fetch", fetchMock)
     renderPage()
@@ -73,27 +93,40 @@ describe("owner bookings page", () => {
 
   it("shows the agenda grouped by date with guest data and timezone", async () => {
     stubFetch(() =>
-      jsonResponse([
-        booking({ id: 1, start: "2026-12-11T09:00:00+03:00", end: "2026-12-11T09:30:00+03:00" }),
-        booking({
-          id: 2,
-          guestName: "Анна Смирнова",
-          guestEmail: "anna@example.com",
-          meetingTypeId: 2,
-          meetingTypeName: "Консультация",
-          start: "2026-12-11T12:00:00+03:00",
-          end: "2026-12-11T13:00:00+03:00",
+      jsonResponse(
+        envelope({
+          bookings: [
+            booking({
+              id: 1,
+              start: "2026-12-11T09:00:00+03:00",
+              end: "2026-12-11T09:30:00+03:00",
+            }),
+            booking({
+              id: 2,
+              guestName: "Анна Смирнова",
+              guestEmail: "anna@example.com",
+              meetingTypeId: 2,
+              meetingTypeName: "Консультация",
+              start: "2026-12-11T12:00:00+03:00",
+              end: "2026-12-11T13:00:00+03:00",
+            }),
+            booking({
+              id: 3,
+              guestName: "Ольга Иванова",
+              guestEmail: "olga@example.com",
+              meetingTypeName: "Разбор кода",
+              meetingTypeStatus: "removed",
+              start: "2026-12-14T10:00:00+03:00",
+              end: "2026-12-14T10:45:00+03:00",
+            }),
+          ],
+          meetingTypes: [
+            meetingType(),
+            meetingType({ id: 2, name: "Консультация", durationMinutes: 60 }),
+            meetingType({ id: 3, name: "Разбор кода", status: "removed" }),
+          ],
         }),
-        booking({
-          id: 3,
-          guestName: "Ольга Иванова",
-          guestEmail: "olga@example.com",
-          meetingTypeName: "Разбор кода",
-          meetingTypeStatus: "removed",
-          start: "2026-12-14T10:00:00+03:00",
-          end: "2026-12-14T10:45:00+03:00",
-        }),
-      ]),
+      ),
     )
     renderPage()
 
@@ -117,7 +150,7 @@ describe("owner bookings page", () => {
   })
 
   it("shows an empty state without links when there are no bookings", async () => {
-    stubFetch(() => jsonResponse([]))
+    stubFetch(() => jsonResponse(envelope()))
     renderPage()
 
     expect(await screen.findByText("Нет предстоящих встреч")).toBeInTheDocument()
@@ -134,7 +167,7 @@ describe("owner bookings page", () => {
         failures -= 1
         return new Response("boom", { status: 500 })
       }
-      return jsonResponse([booking()])
+      return jsonResponse(envelope({ bookings: [booking()] }))
     })
     renderPage()
 
@@ -146,11 +179,212 @@ describe("owner bookings page", () => {
   })
 
   it("shows a guest name search input", async () => {
-    stubFetch(() => jsonResponse([]))
+    stubFetch(() => jsonResponse(envelope()))
     renderPage()
 
     expect(screen.getByLabelText("Поиск по имени гостя")).toBeInTheDocument()
     expect(await screen.findByText("Нет предстоящих встреч")).toBeInTheDocument()
+  })
+
+  it("shows the type filter with options from the response, marking removed types", async () => {
+    const user = userEvent.setup()
+    stubFetch(() =>
+      jsonResponse(
+        envelope({
+          meetingTypes: [
+            meetingType(),
+            meetingType({ id: 2, name: "Разбор кода", status: "removed" }),
+          ],
+        }),
+      ),
+    )
+    renderPage()
+
+    const typeFilter = await screen.findByLabelText("Тип встречи")
+    expect(typeFilter).toHaveTextContent("Все типы")
+
+    await user.click(typeFilter)
+
+    expect(await screen.findByRole("option", { name: "Все типы" })).toBeInTheDocument()
+    expect(await screen.findByRole("option", { name: "Знакомственный звонок" })).toBeInTheDocument()
+    const removedOption = await screen.findByRole("option", { name: /Разбор кода/ })
+    expect(removedOption).toHaveTextContent("Тип удалён")
+  })
+
+  it("refetches immediately with the selected type id", async () => {
+    const user = userEvent.setup()
+    const options = [
+      meetingType(),
+      meetingType({ id: 2, name: "Консультация", durationMinutes: 60 }),
+    ]
+    const annaBooking = booking({
+      id: 2,
+      guestName: "Анна Смирнова",
+      guestEmail: "anna@example.com",
+      meetingTypeId: 2,
+      meetingTypeName: "Консультация",
+      start: "2026-12-11T12:00:00+03:00",
+      end: "2026-12-11T13:00:00+03:00",
+    })
+    const fetchMock = stubFetch(({ url }) => {
+      const params = new URL(url).searchParams
+      if (params.get("meetingTypeId") === "2") {
+        return jsonResponse(envelope({ bookings: [annaBooking], meetingTypes: options }))
+      }
+      return jsonResponse(envelope({ bookings: [booking(), annaBooking], meetingTypes: options }))
+    })
+    renderPage()
+
+    expect(await screen.findByText("Иван Петров · ivan@example.com")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Сбросить фильтры" })).not.toBeInTheDocument()
+
+    await user.click(screen.getByLabelText("Тип встречи"))
+    await user.click(await screen.findByRole("option", { name: "Консультация" }))
+
+    // The type selection applies without any debounce: the request
+    // leaves as soon as the option is picked.
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(requestParams(fetchMock, 1).get("meetingTypeId")).toBe("2")
+    expect(screen.getByLabelText("Тип встречи")).toHaveTextContent("Консультация")
+    expect(screen.getByRole("button", { name: "Сбросить фильтры" })).toBeInTheDocument()
+
+    expect(await screen.findByText("Анна Смирнова · anna@example.com")).toBeInTheDocument()
+    expect(screen.queryByText("Иван Петров · ivan@example.com")).not.toBeInTheDocument()
+  })
+
+  it("combines the guest name and the type filter in one request", async () => {
+    const user = userEvent.setup()
+    const options = [
+      meetingType(),
+      meetingType({ id: 2, name: "Консультация", durationMinutes: 60 }),
+    ]
+    const annaBooking = booking({
+      id: 2,
+      guestName: "Анна Смирнова",
+      guestEmail: "anna@example.com",
+      meetingTypeId: 2,
+      meetingTypeName: "Консультация",
+      start: "2026-12-11T12:00:00+03:00",
+      end: "2026-12-11T13:00:00+03:00",
+    })
+    const fetchMock = stubFetch(({ url }) => {
+      const params = new URL(url).searchParams
+      if (params.get("guestName") === "Анна" && params.get("meetingTypeId") === "2") {
+        return jsonResponse(envelope({ bookings: [annaBooking], meetingTypes: options }))
+      }
+      return jsonResponse(envelope({ bookings: [booking(), annaBooking], meetingTypes: options }))
+    })
+    renderPage()
+
+    await screen.findByText("Иван Петров · ivan@example.com")
+    await user.type(screen.getByLabelText("Поиск по имени гостя"), "Анна")
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(requestParams(fetchMock, 1).get("guestName")).toBe("Анна")
+
+    await user.click(screen.getByLabelText("Тип встречи"))
+    await user.click(await screen.findByRole("option", { name: "Консультация" }))
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    const combinedParams = requestParams(fetchMock, 2)
+    expect(combinedParams.get("guestName")).toBe("Анна")
+    expect(combinedParams.get("meetingTypeId")).toBe("2")
+
+    expect(await screen.findByText("Анна Смирнова · anna@example.com")).toBeInTheDocument()
+    expect(screen.queryByText("Иван Петров · ivan@example.com")).not.toBeInTheDocument()
+  })
+
+  it("resets the name and the type filters in one action", async () => {
+    const user = userEvent.setup()
+    const options = [
+      meetingType(),
+      meetingType({ id: 2, name: "Консультация", durationMinutes: 60 }),
+    ]
+    const annaBooking = booking({
+      id: 2,
+      guestName: "Анна Смирнова",
+      guestEmail: "anna@example.com",
+      meetingTypeId: 2,
+      meetingTypeName: "Консультация",
+      start: "2026-12-11T12:00:00+03:00",
+      end: "2026-12-11T13:00:00+03:00",
+    })
+    const fetchMock = stubFetch(({ url }) => {
+      const params = new URL(url).searchParams
+      if (params.get("guestName") === null && params.get("meetingTypeId") === null) {
+        return jsonResponse(envelope({ bookings: [booking(), annaBooking], meetingTypes: options }))
+      }
+      return jsonResponse(envelope({ bookings: [annaBooking], meetingTypes: options }))
+    })
+    renderPage()
+
+    await screen.findByText("Иван Петров · ivan@example.com")
+    await user.type(screen.getByLabelText("Поиск по имени гостя"), "Анна")
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    await user.click(screen.getByLabelText("Тип встречи"))
+    await user.click(await screen.findByRole("option", { name: "Консультация" }))
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+
+    await user.click(screen.getByRole("button", { name: "Сбросить фильтры" }))
+
+    // The single action reloads the unfiltered list at once.
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(requestParams(fetchMock, 3).toString()).toBe("")
+    expect(screen.getByLabelText("Поиск по имени гостя")).toHaveValue("")
+    expect(screen.getByLabelText("Тип встречи")).toHaveTextContent("Все типы")
+
+    expect(await screen.findByText("Иван Петров · ivan@example.com")).toBeInTheDocument()
+    expect(screen.getByText("Анна Смирнова · anna@example.com")).toBeInTheDocument()
+
+    // The name debounce catching up with the cleared input must not
+    // repeat the reset request.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400))
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(screen.queryByRole("button", { name: "Сбросить фильтры" })).not.toBeInTheDocument()
+  })
+
+  it("shows a distinct empty state when filters match nothing and resets from it", async () => {
+    const user = userEvent.setup()
+    const options = [meetingType()]
+    const fetchMock = stubFetch(({ url }) => {
+      const params = new URL(url).searchParams
+      if (params.get("guestName") === null && params.get("meetingTypeId") === null) {
+        return jsonResponse(envelope({ bookings: [booking()], meetingTypes: options }))
+      }
+      return jsonResponse(envelope({ bookings: [], meetingTypes: options }))
+    })
+    renderPage()
+
+    expect(await screen.findByText("Иван Петров · ivan@example.com")).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText("Поиск по имени гостя"), "Нет такого гостя")
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    expect(await screen.findByText("Ничего не найдено")).toBeInTheDocument()
+    expect(screen.queryByText("Нет предстоящих встреч")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Сбросить фильтры" })).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Сбросить фильтры" }))
+
+    expect(await screen.findByText("Иван Петров · ivan@example.com")).toBeInTheDocument()
+    expect(screen.queryByText("Ничего не найдено")).not.toBeInTheDocument()
+  })
+
+  it("keeps the no-bookings state even while a filter is active", async () => {
+    const user = userEvent.setup()
+    const fetchMock = stubFetch(() => jsonResponse(envelope()))
+    renderPage()
+
+    expect(await screen.findByText("Нет предстоящих встреч")).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText("Поиск по имени гостя"), "Нет такого гостя")
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    expect(screen.getByText("Нет предстоящих встреч")).toBeInTheDocument()
+    expect(screen.queryByText("Ничего не найдено")).not.toBeInTheDocument()
   })
 
   it("refetches with the guest name about 300ms after the last keystroke", async () => {
@@ -161,9 +395,13 @@ describe("owner bookings page", () => {
       // returns only the matching guest.
       const url = new URL(input.url)
       if (url.searchParams.get("guestName") === null) {
-        return jsonResponse([booking()])
+        return jsonResponse(envelope({ bookings: [booking()] }))
       }
-      return jsonResponse([booking({ guestName: "Анна Смирнова", guestEmail: "anna@example.com" })])
+      return jsonResponse(
+        envelope({
+          bookings: [booking({ guestName: "Анна Смирнова", guestEmail: "anna@example.com" })],
+        }),
+      )
     })
     vi.stubGlobal("fetch", fetchMock)
     renderPage()
