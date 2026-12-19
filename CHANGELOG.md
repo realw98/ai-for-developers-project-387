@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.14.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.13.0...v0.14.0) (2026-12-19)
+
+
+### Features
+
+* **security:** add scheduled OSV scan ([#36](https://github.com/realw98/ai-for-developers-project-387/issues/36)) ([c7bcb28](https://github.com/realw98/ai-for-developers-project-387/commit/c7bcb28849a7902d86754ce4e83f5a9c99390ffc))
+
+
+### Bug Fixes
+
+* **opencode:** publish full-mode response ([4b32772](https://github.com/realw98/ai-for-developers-project-387/commit/4b32772c0539cac659934291c1058e46177594ad))
+
 ## [0.13.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.12.0...v0.13.0) (2026-12-18)
 
 
