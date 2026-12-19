@@ -242,6 +242,11 @@ def list_owner_bookings():
     A booking is upcoming while its start is not before the current
     moment; meetings already in progress or completed are excluded.
     Bookings of removed meeting types keep appearing until they start.
+
+    ``guestName`` optionally keeps only bookings whose guest display
+    name contains it: the parameter is trimmed, matched partially and
+    case-insensitively against the name only (never the email), and a
+    value that is empty after trimming keeps every upcoming booking.
     """
     session_factory = current_app.extensions["db_session_factory"]
     zone = get_calendar_zone()
@@ -254,6 +259,18 @@ def list_owner_bookings():
             .where(Booking.start >= now_utc)
             .order_by(Booking.start)
         ).all()
+
+    guest_name_query = (request.args.get("guestName") or "").strip()
+    if guest_name_query:
+        # SQLite lower() is ASCII-only, so the case-insensitive match is
+        # folded in Python (the same reason MeetingType keeps name_key);
+        # this keeps Cyrillic guest names searchable.
+        needle = guest_name_query.lower()
+        rows = [
+            (booking, meeting_type)
+            for booking, meeting_type in rows
+            if needle in booking.guest_name.lower()
+        ]
 
     body = [
         OwnerBooking(

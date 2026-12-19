@@ -57,8 +57,9 @@ def booking_interval(day: date, start: time, end: time, zone: ZoneInfo):
     )
 
 
-def list_bookings(client):
-    response = client.get("/api/owner/bookings")
+def list_bookings(client, guest_name=None):
+    query_string = None if guest_name is None else {"guestName": guest_name}
+    response = client.get("/api/owner/bookings", query_string=query_string)
     assert response.status_code == 200
     return response.json
 
@@ -160,3 +161,135 @@ class TestListOwnerBookings:
         assert len(body) == 1
         assert body[0]["meetingTypeStatus"] == "removed"
         assert body[0]["meetingTypeName"] == "Звонок"
+
+    def test_guest_name_filter_matches_partially_ignoring_case(self, client, db_session):
+        meeting_type = seed_type(db_session)
+        zone = window_zone(client)
+        day = selectable_date(client)
+        early_start, early_end = booking_interval(day, time(9, 0), time(9, 30), zone)
+        late_start, late_end = booking_interval(day, time(12, 0), time(12, 30), zone)
+
+        seed_booking(db_session, meeting_type.id, early_start, early_end)
+        seed_booking(
+            db_session,
+            meeting_type.id,
+            late_start,
+            late_end,
+            guest_name="Анна Смирнова",
+            guest_email="anna@example.com",
+        )
+
+        body = list_bookings(client, guest_name="СМИРНОВА")
+
+        assert [entry["guestName"] for entry in body] == ["Анна Смирнова"]
+
+    def test_guest_name_filter_trims_surrounding_whitespace(self, client, db_session):
+        meeting_type = seed_type(db_session)
+        zone = window_zone(client)
+        day = selectable_date(client)
+        early_start, early_end = booking_interval(day, time(9, 0), time(9, 30), zone)
+        late_start, late_end = booking_interval(day, time(12, 0), time(12, 30), zone)
+
+        seed_booking(db_session, meeting_type.id, early_start, early_end)
+        seed_booking(
+            db_session,
+            meeting_type.id,
+            late_start,
+            late_end,
+            guest_name="Анна Смирнова",
+            guest_email="anna@example.com",
+        )
+
+        body = list_bookings(client, guest_name="  иван  ")
+
+        assert [entry["guestName"] for entry in body] == ["Иван Петров"]
+
+    def test_guest_name_filter_ignores_guest_email(self, client, db_session):
+        meeting_type = seed_type(db_session)
+        zone = window_zone(client)
+        day = selectable_date(client)
+        start_utc, end_utc = booking_interval(day, time(9, 0), time(9, 30), zone)
+
+        seed_booking(db_session, meeting_type.id, start_utc, end_utc)
+
+        body = list_bookings(client, guest_name="ivan@example.com")
+
+        assert body == []
+
+    def test_blank_or_absent_guest_name_keeps_all_bookings(self, client, db_session):
+        meeting_type = seed_type(db_session)
+        zone = window_zone(client)
+        day = selectable_date(client)
+        early_start, early_end = booking_interval(day, time(9, 0), time(9, 30), zone)
+        late_start, late_end = booking_interval(day, time(12, 0), time(12, 30), zone)
+
+        seed_booking(db_session, meeting_type.id, early_start, early_end)
+        seed_booking(
+            db_session,
+            meeting_type.id,
+            late_start,
+            late_end,
+            guest_name="Анна Смирнова",
+            guest_email="anna@example.com",
+        )
+
+        assert [entry["guestName"] for entry in list_bookings(client)] == [
+            "Иван Петров",
+            "Анна Смирнова",
+        ]
+        assert [
+            entry["guestName"] for entry in list_bookings(client, guest_name="   ")
+        ] == ["Иван Петров", "Анна Смирнова"]
+
+    def test_guest_name_filter_keeps_chronological_order(self, client, db_session):
+        meeting_type = seed_type(db_session)
+        zone = window_zone(client)
+        day = selectable_date(client)
+        early_start, early_end = booking_interval(day, time(9, 0), time(9, 30), zone)
+        middle_start, middle_end = booking_interval(day, time(10, 0), time(10, 30), zone)
+        late_start, late_end = booking_interval(day, time(12, 0), time(12, 30), zone)
+
+        seed_booking(
+            db_session,
+            meeting_type.id,
+            late_start,
+            late_end,
+            guest_name="Анна Поздняя",
+            guest_email="late@example.com",
+        )
+        seed_booking(db_session, meeting_type.id, middle_start, middle_end)
+        seed_booking(
+            db_session,
+            meeting_type.id,
+            early_start,
+            early_end,
+            guest_name="Анна Ранняя",
+            guest_email="early@example.com",
+        )
+
+        body = list_bookings(client, guest_name="анна")
+
+        assert [entry["guestName"] for entry in body] == ["Анна Ранняя", "Анна Поздняя"]
+        assert [entry["start"][11:16] for entry in body] == ["09:00", "12:00"]
+
+    def test_guest_name_filter_applies_only_to_upcoming_bookings(self, client, db_session):
+        meeting_type = seed_type(db_session)
+        zone = window_zone(client)
+        day = selectable_date(client)
+        upcoming_start, upcoming_end = booking_interval(day, time(9, 0), time(9, 30), zone)
+        now = datetime.now(UTC)
+        started_recently = now - timedelta(minutes=5)
+
+        seed_booking(
+            db_session,
+            meeting_type.id,
+            started_recently.replace(tzinfo=None),
+            (started_recently + timedelta(minutes=30)).replace(tzinfo=None),
+            guest_name="Анна Прошлая",
+            guest_email="past@example.com",
+        )
+        seed_booking(db_session, meeting_type.id, upcoming_start, upcoming_end)
+
+        body = list_bookings(client, guest_name="анна")
+
+        assert body == []
