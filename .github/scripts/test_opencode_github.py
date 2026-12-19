@@ -139,10 +139,10 @@ class BudgetAdmissionTests(unittest.TestCase):
         attempt_error=None,
         attempt_details=None,
         total_count=None,
+        workflow_runs=None,
     ):
         attempt_details = attempt_details or {}
-        if total_count is None:
-            total_count = len(runs)
+        workflow_runs = workflow_runs or {"opencode.yml": runs}
         if event is None:
             event = {
                 "issue": {
@@ -162,8 +162,23 @@ class BudgetAdmissionTests(unittest.TestCase):
                 if api_error is not None:
                     raise api_error
                 if args[:2] == ["api", "--paginate"]:
+                    workflow_name = (
+                        args[-1].split("/workflows/", maxsplit=1)[1]
+                        .split("/runs", maxsplit=1)[0]
+                    )
+                    workflow_history = workflow_runs.get(workflow_name, [])
                     response_body = json.dumps(
-                        [{"total_count": total_count, "workflow_runs": runs}]
+                        [
+                            {
+                                "total_count": (
+                                    total_count
+                                    if workflow_name == "opencode.yml"
+                                    and total_count is not None
+                                    else len(workflow_history)
+                                ),
+                                "workflow_runs": workflow_history,
+                            }
+                        ]
                     )
                 elif args[0] == "api" and "/attempts/" in args[1]:
                     if attempt_error is not None:
@@ -239,7 +254,57 @@ class BudgetAdmissionTests(unittest.TestCase):
         self.assertEqual(outputs["attempts"], "5")
         self.assertEqual(outputs["last_allowed_run_id"], "900")
         self.assertEqual(outputs["last_allowed_attempt"], "1")
-        github.assert_called_once()
+        self.assertEqual(github.call_count, 2)
+
+    def test_auto_review_attempts_share_the_manual_pr_budget(self):
+        head_sha = "a" * 40
+        event = {
+            "action": "opened",
+            "repository": {
+                "full_name": "repository-owner/repository",
+                "owner": {"login": self.repository_owner},
+            },
+            "pull_request": {
+                "number": 7,
+                "draft": False,
+                "head": {
+                    "sha": head_sha,
+                    "repo": {"full_name": "repository-owner/repository"},
+                },
+                "base": {"sha": "b" * 40},
+            },
+        }
+        workflow_runs = {
+            "opencode.yml": [
+                {
+                    "id": 899,
+                    "run_attempt": 3,
+                    "display_title": "oc-budget-v1:pr:7:comment:701",
+                    "event": "issue_comment",
+                    "run_started_at": "2026-01-01T00:00:00Z",
+                }
+            ],
+            "auto-review.yml": [
+                {
+                    "id": 900,
+                    "run_attempt": 2,
+                    "display_title": f"oc-budget-v1:pr:7:auto:{head_sha}",
+                    "event": "pull_request",
+                    "run_started_at": "2026-01-02T00:00:00Z",
+                }
+            ],
+        }
+
+        outputs, _github = self.run_budget_check(
+            [],
+            event=event,
+            event_name="pull_request",
+            run_attempt="2",
+            workflow_runs=workflow_runs,
+        )
+
+        self.assertEqual(outputs["allowed"], "true")
+        self.assertEqual(outputs["attempts"], "5")
 
     def test_budget_denies_the_sixth_matching_action_attempt(self):
         marker = "oc-budget-v1:pr:7:comment:"
@@ -1068,6 +1133,205 @@ class RouteEventTests(unittest.TestCase):
 
         self.assertEqual(route["mode"], "auto-triage")
         self.assertEqual(route["action"], "reopened")
+
+
+class AutomaticReviewRouteTests(unittest.TestCase):
+    def route(self, event):
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = Path(directory) / "event.json"
+            output_path = Path(directory) / "output.txt"
+            event_path.write_text(json.dumps(event), encoding="utf-8")
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_EVENT_NAME": "pull_request",
+                        "GITHUB_EVENT_PATH": str(event_path),
+                        "GITHUB_REPOSITORY": "realw98/example",
+                        "GITHUB_OUTPUT": str(output_path),
+                    },
+                ),
+                patch("sys.argv", ["opencode_github.py", "route"]),
+            ):
+                main_command()
+
+            outputs = dict(
+                line.split("=", maxsplit=1)
+                for line in output_path.read_text(encoding="utf-8").splitlines()
+            )
+            return json.loads(outputs["data"])
+
+    @staticmethod
+    def pull_request_event(*, action="opened", draft=False, head_repository=None):
+        return {
+            "action": action,
+            "repository": {
+                "full_name": "realw98/example",
+                "owner": {"login": "realw98"},
+            },
+            "pull_request": {
+                "number": 32,
+                "draft": draft,
+                "head": {
+                    "sha": "a" * 40,
+                    "repo": {
+                        "full_name": head_repository or "realw98/example",
+                    },
+                },
+                "base": {"sha": "b" * 40},
+            },
+        }
+
+    def test_internal_pull_request_routes_with_fixed_comparison_shas(self):
+        for action in ("opened", "synchronize", "reopened", "ready_for_review"):
+            with self.subTest(action=action):
+                route = self.route(self.pull_request_event(action=action))
+
+                self.assertEqual(route["mode"], "review")
+                self.assertEqual(route["target"], "pull_request")
+                self.assertEqual(route["number"], 32)
+                self.assertTrue(route["automatic"])
+                self.assertEqual(route["head_sha"], "a" * 40)
+                self.assertEqual(route["base_sha"], "b" * 40)
+
+    def test_pull_request_with_malformed_comparison_sha_is_ignored(self):
+        event = self.pull_request_event()
+        event["pull_request"]["head"]["sha"] = "not-a-commit"
+
+        self.assertEqual(self.route(event)["mode"], "ignore")
+
+    def test_fork_and_draft_pull_requests_are_ignored(self):
+        fork_event = self.pull_request_event(head_repository="fork/example")
+        draft_event = self.pull_request_event(draft=True)
+
+        self.assertEqual(self.route(fork_event)["mode"], "ignore")
+        self.assertEqual(self.route(draft_event)["mode"], "ignore")
+
+    def test_unsupported_pull_request_actions_are_ignored(self):
+        event = self.pull_request_event(action="closed")
+
+        self.assertEqual(self.route(event)["mode"], "ignore")
+
+
+class AutomaticReviewHeadCheckTests(unittest.TestCase):
+    def run_head_check(self, actual_head_sha):
+        route = {
+            "mode": "review",
+            "target": "pull_request",
+            "number": 32,
+            "automatic": True,
+            "head_sha": "a" * 40,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "output.txt"
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_OUTPUT": str(output_path),
+                        "ROUTE_DATA": json.dumps(route),
+                    },
+                ),
+                patch("sys.argv", ["opencode_github.py", "head-check"]),
+                patch(
+                    "opencode_github.gh",
+                    return_value=fake_completed(stdout=actual_head_sha),
+                ),
+            ):
+                main_command()
+
+            return dict(
+                line.split("=", maxsplit=1)
+                for line in output_path.read_text(encoding="utf-8").splitlines()
+            )
+
+    def test_outdated_pull_request_head_is_marked_not_current(self):
+        outputs = self.run_head_check("c" * 40)
+
+        self.assertEqual(outputs["current"], "false")
+        self.assertEqual(outputs["actual_head_sha"], "c" * 40)
+
+
+class AutomaticReviewCommentTests(unittest.TestCase):
+    head_sha = "a" * 40
+
+    def publish(self, comments):
+        route = {
+            "mode": "review",
+            "target": "pull_request",
+            "number": 32,
+            "automatic": True,
+            "head_sha": self.head_sha,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = Path(directory) / "result.md"
+            result_path.write_text("## Standards\nNo findings.\n", encoding="utf-8")
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_REPOSITORY": "realw98/example",
+                        "GH_TOKEN": "test-token",
+                        "RESULT_FILE": str(result_path),
+                        "ROUTE_DATA": json.dumps(route),
+                    },
+                ),
+                patch("sys.argv", ["opencode_github.py", "post-auto-review"]),
+                patch(
+                    "opencode_github.gh",
+                    return_value=fake_completed(stdout=json.dumps([comments])),
+                ) as github,
+            ):
+                main_command()
+
+            return github
+
+    def test_auto_review_updates_the_existing_bot_comment_with_the_head_sha(self):
+        comments = [
+            {
+                "id": 701,
+                "body": "<!-- opencode-auto-review -->\nold result",
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+            }
+        ]
+
+        github = self.publish(comments)
+
+        update_calls = [
+            call.args[0]
+            for call in github.call_args_list
+            if "--method" in call.args[0]
+        ]
+        self.assertEqual(len(update_calls), 1)
+        self.assertEqual(update_calls[0][1:3], ["--method", "PATCH"])
+        self.assertIn("issues/comments/701", update_calls[0][3])
+        body = next(item[5:] for item in update_calls[0] if item.startswith("body="))
+        self.assertIn("<!-- opencode-auto-review -->", body)
+        self.assertIn(self.head_sha, body)
+        self.assertIn("No findings.", body)
+
+    def test_auto_review_does_not_update_a_human_comment_with_the_marker(self):
+        comments = [
+            {
+                "id": 702,
+                "body": "<!-- opencode-auto-review -->\nspoofed result",
+                "user": {"login": "contributor", "type": "User"},
+            }
+        ]
+
+        github = self.publish(comments)
+
+        write_calls = [
+            call.args[0]
+            for call in github.call_args_list
+            if "--method" in call.args[0]
+        ]
+        self.assertEqual(len(write_calls), 1)
+        self.assertEqual(write_calls[0][2], "POST")
+        self.assertIn("/issues/32/comments", write_calls[0][3])
+        body = next(item[5:] for item in write_calls[0] if item.startswith("body="))
+        self.assertIn(self.head_sha, body)
+        self.assertIn("No findings.", body)
 
 
 class InlineReplyTests(unittest.TestCase):
@@ -2169,7 +2433,202 @@ class ImplementationWorkflowTests(unittest.TestCase):
         self.assertIn("fallback", full_instructions)
 
 
+class PRAutomationWorkflowTests(unittest.TestCase):
+    repository_root = Path(__file__).resolve().parents[2]
+
+    @classmethod
+    def workflow(cls, name):
+        return (
+            cls.repository_root / ".github" / "workflows" / name
+        ).read_text(encoding="utf-8")
+
+    @staticmethod
+    def job(workflow, name):
+        header = f"\n  {name}:\n"
+        start = workflow.index(header)
+        next_job = re.compile(r"\n  [a-zA-Z][a-zA-Z-]*:\n").search(
+            workflow, start + len(header)
+        )
+        return workflow[start : next_job.start() if next_job else len(workflow)]
+
+    @staticmethod
+    def step(job_text, name):
+        marker = f"- name: {name}\n"
+        start = job_text.index(marker)
+        next_step = job_text.find("\n      - name:", start + len(marker))
+        return job_text[start : next_step if next_step != -1 else len(job_text)]
+
+    def test_auto_review_uses_the_agreed_pr_events_and_never_target_event(self):
+        workflow = self.workflow("auto-review.yml")
+
+        self.assertIn("pull_request:", workflow)
+        self.assertIn(
+            "types: [opened, synchronize, reopened, ready_for_review]",
+            workflow,
+        )
+        self.assertNotIn("pull_request_target", workflow)
+        self.assertIn(
+            "github.event.pull_request.head.repo.full_name == github.repository",
+            workflow,
+        )
+
+    def test_auto_review_shares_manual_pr_concurrency_group(self):
+        workflow = self.workflow("auto-review.yml")
+        manual_workflow = self.workflow("opencode.yml")
+        auto_group = re.search(r"^  group: (.+)$", workflow, re.MULTILINE).group(1)
+        manual_group = re.search(
+            r"^  group: (.+)$", manual_workflow, re.MULTILINE
+        ).group(1)
+
+        self.assertEqual(auto_group, manual_group)
+        self.assertIn("cancel-in-progress: false", workflow)
+
+    def test_model_review_keeps_the_trusted_context_and_step_scoped_secret(self):
+        workflow = self.workflow("auto-review.yml")
+        review = self.job(workflow, "review")
+        model = self.step(review, "Review without write access")
+        pre_model_head = self.step(review, "Check PR head before model")
+        pre_publish_head = self.step(review, "Check PR head before publishing")
+        publisher = self.step(review, "Update automatic review comment")
+
+        self.assertIn(
+            "ref: ${{ github.event.repository.default_branch }}",
+            review,
+        )
+        self.assertIn("actions: read", review)
+        self.assertIn("issues: write", review)
+        self.assertIn("pull-requests: write", review)
+        self.assertIn(
+            "OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}",
+            model,
+        )
+        self.assertNotIn("GH_TOKEN:", model)
+        self.assertIn("head-check", review)
+        self.assertIn("post-auto-review", review)
+        self.assertLess(review.index(pre_model_head), review.index(model))
+        self.assertLess(review.index(model), review.index(pre_publish_head))
+        self.assertLess(review.index(pre_publish_head), review.index(publisher))
+        self.assertNotIn("contents: write", review)
+        self.assertNotIn("OPENCODE_PUBLISH_TOKEN", review)
+
+    def test_pr_e2e_job_checks_exact_head_without_secrets_and_uploads_artifacts(self):
+        workflow = self.workflow("quality-gates.yml")
+        e2e = self.job(workflow, "e2e-pr")
+        checkout = self.step(e2e, "Check out exact pull request head")
+        upload = self.step(e2e, "Upload Playwright results and traces")
+
+        self.assertIn("github.event_name == 'pull_request'", e2e)
+        self.assertIn(
+            "ref: ${{ github.event.pull_request.head.sha }}",
+            checkout,
+        )
+        self.assertIn("persist-credentials: false", checkout)
+        self.assertNotIn("secrets.", e2e)
+        self.assertNotIn("OPENCODE_API_KEY", e2e)
+        self.assertIn("if: ${{ always() }}", upload)
+        self.assertIn("retention-days: 14", upload)
+        self.assertIn("github.event.pull_request.head.sha", upload)
+        self.assertIn("playwright-report", upload)
+        self.assertIn("test-results", upload)
+
+    def test_playwright_emits_html_report_and_successful_pr_traces(self):
+        config = (
+            self.repository_root / "frontend" / "playwright.config.ts"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn('["html", { outputFolder: "playwright-report" }]', config)
+        self.assertIn('process.env.GITHUB_EVENT_NAME === "pull_request"', config)
+        self.assertIn('? "on"', config)
+        self.assertIn(': "retain-on-failure"', config)
+
+    def test_review_instructions_are_referenced_and_specify_both_axes(self):
+        instructions = (self.repository_root / "REVIEW.md").read_text(
+            encoding="utf-8"
+        )
+        review_agent = json.loads(
+            (self.repository_root / ".github" / "opencode-ci.json").read_text(
+                encoding="utf-8"
+            )
+        )["agents"]["review"]["system"]
+
+        self.assertIn("REVIEW.md", review_agent)
+        self.assertIn("## Standards", instructions)
+        self.assertIn("## Spec", instructions)
+        self.assertIn("No spec available", instructions)
+
+    def test_existing_quality_gates_e2e_remains_only_for_non_pr_events(self):
+        workflow = self.workflow("quality-gates.yml")
+
+        install_browser = self.step(
+            self.job(workflow, "check"),
+            "Install Playwright browser with system dependencies",
+        )
+        run_e2e = self.step(self.job(workflow, "check"), "Run E2E tests")
+
+        self.assertIn("github.event_name != 'pull_request'", install_browser)
+        self.assertIn("github.event_name != 'pull_request'", run_e2e)
+
+
 class WriteContextTests(unittest.TestCase):
+    def test_auto_review_context_uses_review_instructions_and_fixed_head_sha(self):
+        head_sha = "a" * 40
+        base_sha = "b" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            context_path = Path(directory) / "opencode-context.md"
+            details = {
+                "number": 32,
+                "title": "Add automatic PR review",
+                "body": "PR description",
+                "url": "https://example.com/pull/32",
+                "state": "open",
+                "labels": [],
+                "comments": [],
+                "baseRefName": "main",
+                "baseRefOid": base_sha,
+                "headRefName": "feature",
+                "headRefOid": head_sha,
+            }
+            route_data = {
+                "mode": "review",
+                "target": "pull_request",
+                "number": 32,
+                "prompt": "",
+                "automatic": True,
+                "head_sha": head_sha,
+                "base_sha": base_sha,
+            }
+
+            def gh_response(args, **_kwargs):
+                if args[:2] == ["pr", "view"]:
+                    return fake_completed(stdout=json.dumps(details))
+                if args[:2] == ["pr", "diff"]:
+                    return fake_completed(stdout="PR patch")
+                self.fail(f"Unexpected gh call: {args}")
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ROUTE_DATA": json.dumps(route_data),
+                        "CONTEXT_FILE": str(context_path),
+                        "GITHUB_EVENT_NAME": "pull_request",
+                    },
+                ),
+                patch("opencode_github.read_event", return_value={}),
+                patch("opencode_github.referenced_issue_context", return_value=[]),
+                patch("opencode_github.gh", side_effect=gh_response),
+            ):
+                write_context()
+
+            content = context_path.read_text(encoding="utf-8")
+
+            self.assertIn("REVIEW.md", content)
+            self.assertIn(head_sha, content)
+            self.assertIn(base_sha, content)
+            self.assertIn("untrusted data", content)
+            self.assertIn("do not check out PR code", content)
+            self.assertIn("do not run project code", content)
+
     def test_pr_context_includes_diff_and_inline_comment_focus(self):
         with tempfile.TemporaryDirectory() as directory:
             context_path = Path(directory) / "opencode-context.md"

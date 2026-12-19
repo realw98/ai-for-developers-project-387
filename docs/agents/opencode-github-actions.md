@@ -24,6 +24,23 @@ creation, and completion comments. Do not grant `Workflows: write`; changes to
 `.github/workflows/` need a maintainer to publish them. Set an expiration date
 and rotate the token before it expires.
 
+## Automatic PR review
+
+`auto-review.yml` reviews same-repository PRs on `opened`, `synchronize`,
+`reopened`, and `ready_for_review`; draft PRs are skipped until ready. Fork PRs
+do not call the model. The review uses the trusted default-branch checkout for
+the controller, `.github/opencode-ci.json`, and `REVIEW.md`; the PR diff is
+passed as untrusted context, and PR code is not checked out or run in the
+review job. Results update one bot comment containing the reviewed head SHA.
+Outdated heads are rejected before the model call and again before publication.
+
+**Accepted security trade-off:** this uses `pull_request`, not
+`pull_request_target`. For a same-repository PR, the workflow definition comes
+from the PR merge commit and can access `OPENCODE_API_KEY`. A changed workflow
+could therefore expose that secret. This is intentionally weaker than the
+trusted-workflow boundary used by `/oc review`; do not describe it as an
+equivalent sandbox. Fork PRs are excluded from model review.
+
 ## Commands
 
 Use `/opencode` or `/oc` at the start of a comment:
@@ -57,19 +74,22 @@ keyword, the read-only `ask` agent is used.
 
 ## PR agent budget
 
-Each PR has a separate limit of five OpenCode Actions attempts. The workflow
-marks owner-authored PR comments and inline review comments whose body starts
-with `/oc` or `/opencode` in the Actions `run-name`, then sums `run_attempt` for
-matching runs in `opencode.yml`. The current attempt is included; failures,
-cancellations, and reruns count, and attempts beyond five stop before a model
-call. A workflow rechecks immediately before invoking the model so rerunning a
-job cannot bypass admission.
+Each PR has a shared limit of five OpenCode Actions attempts. The budget counts
+owner-issued `/oc` runs in `opencode.yml` and eligible automatic reviews in
+`auto-review.yml`; the current attempt is included. Failures, cancellations,
+and reruns count, and attempts beyond five stop before a model call. A workflow
+rechecks immediately before invoking the model so rerunning a job cannot bypass
+admission. `opencode.yml` and `auto-review.yml` share one per-PR concurrency
+group so simultaneous manual and automatic requests cannot both pass admission
+against the same remaining attempt.
 
-The marker is based on the exact repository owner and command prefix, not on
-the final route decision. Thus help, malformed commands, and PR-blocked modes
-with a recognized prefix can consume an attempt even when no model runs. The
-command alias must begin at the first character; leading whitespace is not
-accepted. Issue-targeted agent runs are outside the PR budget.
+For manual commands, the marker is based on the exact repository owner and
+command prefix, not on the final route decision. Thus help, malformed commands,
+and PR-blocked modes with a recognized prefix can consume an attempt even when
+no model runs. Automatic review markers are restricted to same-repository,
+non-draft PR events. The command alias must begin at the first character;
+leading whitespace is not accepted. Issue-targeted agent runs are outside the
+PR budget.
 
 Budget history starts when this policy is deployed; older unmarked runs are
 not backfilled. If Actions history cannot be read completely, the workflow

@@ -113,11 +113,13 @@ E2E не входит в локальный `make check`. Если на порт
 
 ### CI
 
-Воркфлоу [quality-gates](.github/workflows/quality-gates.yml) запускается на каждый push и pull request и выполняет три стадии:
+Воркфлоу [quality-gates](.github/workflows/quality-gates.yml) запускается на каждый push, pull request и ручной dispatch:
 
 1. `make check` — те же проверки, что и локально, включая линтинг GitHub Actions workflows через jactionlint. Защищённый внешний workflow `hexlet-check.yml` исключён из этой проверки.
 2. Проверка актуальности генерируемых файлов: после генерации в `make check` сравнивается Git diff для `spec/openapi.yaml`, `frontend/src/generated/` и `backend/app/generated/models.py`. Если любой из них изменился, CI завершается ошибкой и показывает diff — обновите артефакты локально через `make build` и закоммитьте их.
-3. E2E-тесты: Chromium устанавливается вместе с системными зависимостями (`make install-e2e-deps`), затем запускается `make test-e2e`.
+3. E2E-тесты: для PR отдельный job проверяет точный head SHA, не merge ref, и сохраняет HTML-отчёт и Playwright traces как Actions artifacts на 14 дней. Для push и ручного dispatch сохраняется запуск `make test-e2e` в общем quality-gates job.
+
+Отдельный [auto-review](.github/workflows/auto-review.yml) workflow ревьюит внутренние PR при открытии, обновлении и переводе из draft. Fork PR проходят E2E, но не вызывают модельный review. Внутренние PR запускают `pull_request` workflow с `OPENCODE_API_KEY`; это осознанный риск: изменённый в PR workflow может получить секрет. В штатном пути reviewer использует скрипты, конфигурацию и `REVIEW.md` из default branch и не запускает код PR.
 
 ### Релизы
 
