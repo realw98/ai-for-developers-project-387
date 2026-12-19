@@ -515,6 +515,7 @@ jobs:
         run: python3 .github/scripts/opencode_github.py budget-check
 
       - name: Run the full owner-authorized agent
+        id: full-agent
         if: steps.pr-budget.outputs.allowed == 'true'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
@@ -538,6 +539,14 @@ jobs:
       - name: Run project quality gates
         if: ${{ steps.pr-budget.outputs.allowed == 'true' && steps.changes.outputs.changed == 'true' }}
         run: make check
+
+      - name: Post full-mode response
+        if: ${{ always() && steps.pr-budget.outputs.allowed == 'true' && steps.full-agent.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_DATA: ${{ needs.route.outputs.data }}
+          RESULT_FILE: ${{ runner.temp }}/opencode-result.md
+        run: python3 "$RUNNER_TEMP/opencode_github.py" post
 
       - name: Report full-mode failure
         if: ${{ failure() && needs.route.outputs.inline == 'true' && steps.pr-budget.outputs.allowed == 'true' }}

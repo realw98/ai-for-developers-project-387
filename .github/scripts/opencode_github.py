@@ -906,15 +906,11 @@ def write_context() -> None:
         instructions = (
             "Load the full agent and handle the inline review-comment request "
             "using the PR context and the file/line or range, side, and diff hunk "
-            "as focus. Reply to the existing review thread identified by "
-            "inline_comment.thread_id using the GitHub REST API endpoint "
-            "`repos/{owner}/{repo}/pulls/<number>/comments/<thread_id>/replies` "
-            "with `gh api ... -f body=<response>`. Use the root thread ID from "
-            "the context, not the current reply's ID. Use GITHUB_TOKEN for this "
-            "reply. If the thread reply fails or no thread ID is available, post "
-            "the response with `gh pr comment` and clearly say it could not be "
-            "attached to the inline review thread. Do not post a second PR "
-            "conversation comment when the thread reply succeeds."
+            "as focus. Return the intended reply as your final response only. "
+            "The trusted workflow publisher will reply to the inline review "
+            "thread identified by inline_comment.thread_id, or post in the PR "
+            "conversation and explain the fallback if the thread reply fails. "
+            "Do not post comments yourself."
         )
     elif mode == "ask":
         instructions = (

@@ -73,6 +73,8 @@ class ParseCommandTests(unittest.TestCase):
         self.assertIn("GH_TOKEN", instructions)
         self.assertIn("git push", instructions)
         self.assertIn("gh pr create", instructions)
+        self.assertIn("workflow posts your final response", instructions)
+        self.assertIn("do not post comments yourself", instructions)
 
     def test_alias_and_mode_are_parsed(self):
         parsed = parse_command("/oc implement fix booking\nAlso add a regression test")
@@ -2387,7 +2389,7 @@ class ImplementationWorkflowTests(unittest.TestCase):
         self.assertIn("branch-unavailable", unavailable)
         self.assertIn("needs.route.outputs.inline != 'true'", unavailable)
 
-    def test_full_inline_instructions_reply_to_thread_and_fallback(self):
+    def test_full_inline_instructions_leave_thread_reply_to_workflow(self):
         repository_root = Path(__file__).resolve().parents[2]
         temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(temporary_directory.cleanup)
@@ -2453,11 +2455,30 @@ class ImplementationWorkflowTests(unittest.TestCase):
 
         self.assertEqual(context["inline_comment"]["thread_id"], 700)
         self.assertIn(
-            "review thread identified by inline_comment.thread_id",
+            "trusted workflow publisher will reply to the inline review thread",
             content,
         )
-        self.assertIn("inline review-comment request", full_instructions)
-        self.assertIn("fallback", full_instructions)
+        self.assertIn("do not post comments yourself", full_instructions)
+
+    def test_full_job_posts_the_successful_agent_response(self):
+        job = self.job("full")
+        agent = self.step(job, "Run the full owner-authorized agent")
+        publish = self.step(job, "Post full-mode response")
+
+        self.assertIn("id: full-agent", agent)
+        self.assertIn(
+            "if: ${{ always() && steps.pr-budget.outputs.allowed == 'true' && "
+            "steps.full-agent.outcome == 'success' }}",
+            publish,
+        )
+        self.assertIn("GH_TOKEN: ${{ github.token }}", publish)
+        self.assertIn("ROUTE_DATA: ${{ needs.route.outputs.data }}", publish)
+        self.assertIn("RESULT_FILE: ${{ runner.temp }}/opencode-result.md", publish)
+        self.assertIn(
+            'python3 "$RUNNER_TEMP/opencode_github.py" post',
+            publish,
+        )
+        self.assertLess(job.index(agent), job.index(publish))
 
 
 class PRAutomationWorkflowTests(unittest.TestCase):
