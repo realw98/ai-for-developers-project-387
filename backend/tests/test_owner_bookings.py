@@ -360,6 +360,17 @@ class TestListOwnerBookings:
             "meetingTypeId"
         ]
 
+    def test_meeting_type_id_below_one_returns_validation_error(self, client):
+        response = client.get(
+            "/api/owner/bookings", query_string={"meetingTypeId": "0"}
+        )
+
+        assert response.status_code == 400
+        assert response.json["code"] == "VALIDATION_ERROR"
+        assert [error["field"] for error in response.json["fieldErrors"]] == [
+            "meetingTypeId"
+        ]
+
     def test_guest_name_filter_matches_partially_ignoring_case(self, client, db_session):
         meeting_type = seed_type(db_session)
         zone = window_zone(client)

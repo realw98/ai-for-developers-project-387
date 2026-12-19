@@ -40,7 +40,7 @@ TEMPORARILY_UNAVAILABLE_MESSAGE = (
 )
 SLOT_NOT_IN_WINDOW_MESSAGE = "Выберите слот внутри окна записи."
 SLOT_NOT_ON_GRID_MESSAGE = "Выберите точное время начала слота из предложенных."
-MEETING_TYPE_ID_MESSAGE = "Идентификатор типа встречи должен быть числом."
+MEETING_TYPE_ID_MESSAGE = "Идентификатор типа встречи должен быть целым числом не меньше 1."
 
 MEETING_TYPE_ID_PATTERN = re.compile(r"\d+")
 
@@ -301,8 +301,12 @@ def list_owner_bookings():
     raw_meeting_type_id = (request.args.get("meetingTypeId") or "").strip()
     if raw_meeting_type_id:
         # An unknown but well-formed ID simply matches no bookings; only
-        # a value that is not an ID at all is a client error.
-        if MEETING_TYPE_ID_PATTERN.fullmatch(raw_meeting_type_id) is None:
+        # a value that is not a positive integer is a client error, as
+        # the contract pins the identifier to @minValue(1).
+        if (
+            MEETING_TYPE_ID_PATTERN.fullmatch(raw_meeting_type_id) is None
+            or int(raw_meeting_type_id) < 1
+        ):
             return _validation_body(
                 VALIDATION_MESSAGE,
                 [FieldError(field="meetingTypeId", message=MEETING_TYPE_ID_MESSAGE)],
