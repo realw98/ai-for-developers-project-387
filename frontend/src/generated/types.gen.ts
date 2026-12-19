@@ -304,7 +304,13 @@ export type GetMeetingTypeAvailabilityResponse = GetMeetingTypeAvailabilityRespo
 export type ListOwnerBookingsData = {
   body?: never;
   path?: never;
-  query?: never;
+  query?: {
+    /**
+     * Partial, case-insensitive match against the guest display name, never the email.
+     * Surrounding whitespace is trimmed; a value that is empty after trimming keeps every upcoming booking.
+     */
+    guestName?: string;
+  };
   url: '/owner/bookings';
 };
 

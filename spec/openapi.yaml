@@ -130,7 +130,16 @@ paths:
       operationId: listOwnerBookings
       summary: List upcoming bookings across all meeting types
       description: Excludes meetings whose start time is before now; sorted by start time.
-      parameters: []
+      parameters:
+        - name: guestName
+          in: query
+          required: false
+          description: |-
+            Partial, case-insensitive match against the guest display name, never the email.
+            Surrounding whitespace is trimmed; a value that is empty after trimming keeps every upcoming booking.
+          schema:
+            type: string
+          explode: false
       responses:
         '200':
           description: The request has succeeded.

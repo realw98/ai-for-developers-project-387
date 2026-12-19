@@ -313,7 +313,13 @@ op createBooking(@body request: CreateBookingRequest):
 @route("/owner/bookings")
 @summary("List upcoming bookings across all meeting types")
 @get
-op listOwnerBookings(): {
+op listOwnerBookings(
+  /**
+   * Partial, case-insensitive match against the guest display name, never the email.
+   * Surrounding whitespace is trimmed; a value that is empty after trimming keeps every upcoming booking.
+   */
+  @query guestName?: string,
+): {
   @statusCode statusCode: 200;
   @body bookings: OwnerBooking[];
 };
