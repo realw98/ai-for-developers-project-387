@@ -57,7 +57,7 @@ export const getMeetingTypeAvailability = <ThrowOnError extends boolean = false>
 /**
  * List upcoming bookings across all meeting types
  *
- * Excludes meetings whose start time is before now; sorted by start time.
+ * Excludes meetings whose start time is before now; bookings are sorted by start time, and the type options cover all upcoming bookings before filtering.
  */
 export const listOwnerBookings = <ThrowOnError extends boolean = false>(options?: Options<ListOwnerBookingsData, ThrowOnError>): RequestResult<ListOwnerBookingsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListOwnerBookingsResponses, unknown, ThrowOnError>({ url: '/owner/bookings', ...options });
 

@@ -129,7 +129,7 @@ paths:
     get:
       operationId: listOwnerBookings
       summary: List upcoming bookings across all meeting types
-      description: Excludes meetings whose start time is before now; sorted by start time.
+      description: Excludes meetings whose start time is before now; bookings are sorted by start time, and the type options cover all upcoming bookings before filtering.
       parameters:
         - name: guestName
           in: query
@@ -140,15 +140,25 @@ paths:
           schema:
             type: string
           explode: false
+        - name: meetingTypeId
+          in: query
+          required: false
+          description: |-
+            Keeps only upcoming bookings of the meeting type with this ID; combined
+            with ``guestName`` both filters must match. An unknown ID yields no
+            bookings; a blank value keeps every upcoming booking.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+          explode: false
       responses:
         '200':
           description: The request has succeeded.
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/OwnerBooking'
+                $ref: '#/components/schemas/OwnerBookings'
   /owner/meeting-types:
     get:
       operationId: listOwnerMeetingTypes
@@ -507,6 +517,25 @@ components:
         timeZone:
           type: string
           description: IANA timezone identifier used by the owner's calendar.
+    OwnerBookings:
+      type: object
+      required:
+        - bookings
+        - meetingTypes
+      properties:
+        bookings:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerBooking'
+          description: Upcoming bookings matching the active filters, sorted by start time.
+        meetingTypes:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerMeetingType'
+          description: |-
+            Meeting types with at least one upcoming booking, removed ones included,
+            sorted by name. Built before filtering, so the active filters never
+            change the options.
     OwnerMeetingType:
       type: object
       required:
