@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.14.0...v0.15.0) (2026-12-19)
+
+
+### Features
+
+* фильтрация предстоящих встреч владельца ([#39](https://github.com/realw98/ai-for-developers-project-387/issues/39)) ([1e45876](https://github.com/realw98/ai-for-developers-project-387/commit/1e45876ccdfd3d0a869711e2c374c28afb0f2669))
+
 ## [0.14.0](https://github.com/realw98/ai-for-developers-project-387/compare/v0.13.0...v0.14.0) (2026-12-19)
 
 
