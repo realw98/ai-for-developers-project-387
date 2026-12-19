@@ -61,6 +61,14 @@ function renderPage() {
   )
 }
 
+function deferredResponse() {
+  let resolve: (response: Response) => void = () => {}
+  const promise = new Promise<Response>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
 describe("owner bookings page", () => {
   beforeAll(() => {
     client.setConfig({ baseUrl: "http://localhost/api" })
@@ -291,6 +299,63 @@ describe("owner bookings page", () => {
     expect(combinedParams.get("meetingTypeId")).toBe("2")
 
     expect(await screen.findByText("Анна Смирнова · anna@example.com")).toBeInTheDocument()
+    expect(screen.queryByText("Иван Петров · ivan@example.com")).not.toBeInTheDocument()
+  })
+
+  it("keeps the newest filter result when a stale response resolves last", async () => {
+    const user = userEvent.setup()
+    const options = [
+      meetingType(),
+      meetingType({ id: 2, name: "Консультация", durationMinutes: 60 }),
+    ]
+    const annaBooking = booking({
+      id: 2,
+      guestName: "Анна Смирнова",
+      guestEmail: "anna@example.com",
+      meetingTypeId: 2,
+      meetingTypeName: "Консультация",
+      start: "2026-12-11T12:00:00+03:00",
+      end: "2026-12-11T13:00:00+03:00",
+    })
+    const staleNameResponses: ReturnType<typeof deferredResponse>[] = []
+    const fetchMock = vi.fn(async (input: Request) => {
+      const params = new URL(input.url).searchParams
+      // The unfiltered list answers right away so the page becomes ready.
+      if (params.get("guestName") === null && params.get("meetingTypeId") === null) {
+        return jsonResponse(envelope({ bookings: [booking(), annaBooking], meetingTypes: options }))
+      }
+      // The name-only request stays in flight while the owner picks a type.
+      if (params.get("meetingTypeId") === null) {
+        const deferred = deferredResponse()
+        staleNameResponses.push(deferred)
+        return deferred.promise
+      }
+      return jsonResponse(envelope({ bookings: [annaBooking], meetingTypes: options }))
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    renderPage()
+
+    expect(await screen.findByText("Иван Петров · ivan@example.com")).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText("Поиск по имени гостя"), "Анна")
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    await user.click(screen.getByLabelText("Тип встречи"))
+    await user.click(await screen.findByRole("option", { name: "Консультация" }))
+
+    expect(await screen.findByText("Анна Смирнова · anna@example.com")).toBeInTheDocument()
+    expect(screen.queryByText("Иван Петров · ivan@example.com")).not.toBeInTheDocument()
+
+    // The stale name-only response lands after the newer combined one and
+    // must not overwrite the list matching the applied filters.
+    await act(async () => {
+      staleNameResponses[0].resolve(
+        jsonResponse(envelope({ bookings: [booking()], meetingTypes: options })),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    expect(screen.getByText("Анна Смирнова · anna@example.com")).toBeInTheDocument()
     expect(screen.queryByText("Иван Петров · ivan@example.com")).not.toBeInTheDocument()
   })
 

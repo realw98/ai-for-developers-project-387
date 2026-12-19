@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 
 import { OwnerNav } from "@/components/owner-nav"
@@ -35,12 +35,16 @@ export function OwnerBookingsPage() {
   const [bookings, setBookings] = useState<OwnerBooking[]>([])
   const [meetingTypes, setMeetingTypes] = useState<OwnerMeetingType[]>([])
   const [loadState, setLoadState] = useState<LoadState>("loading")
+  // Only the latest request may apply its result: a slower stale response
+  // resolving after a newer one must never overwrite the fresher list.
+  const latestRequestIdRef = useRef(0)
 
   useEffect(() => {
     setSearchedName(debouncedGuestName)
   }, [debouncedGuestName])
 
   const loadBookings = useCallback(async (searchedName: string, selectedTypeId: number | null) => {
+    const requestId = ++latestRequestIdRef.current
     setLoadState("loading")
     const query: { guestName?: string; meetingTypeId?: number } = {}
     if (searchedName !== "") {
@@ -53,7 +57,13 @@ export function OwnerBookingsPage() {
       Object.keys(query).length > 0 ? await listOwnerBookings({ query }) : await listOwnerBookings()
 
     if (!response?.ok || data === undefined) {
-      setLoadState("error")
+      if (latestRequestIdRef.current === requestId) {
+        setLoadState("error")
+      }
+      return
+    }
+
+    if (latestRequestIdRef.current !== requestId) {
       return
     }
 
